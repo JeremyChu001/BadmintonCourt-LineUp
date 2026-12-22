@@ -1,6 +1,7 @@
-import { regenerate, slotList, statsOf, cleanNames, cmpName } from "./scheduler.js";
+import { cmpName } from "./scheduler.js";
 import { piece, freeLook } from "./pieces.js";
 import { createStore } from "./store.js";
+import { fill, history, waiting, forecast as lookAhead, typicalMinutes, isActive } from "./queue.js";
 
 // ---------- helpers ----------
 const $app = document.getElementById("app");
@@ -11,25 +12,20 @@ function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => (
 const rand32 = () => (Math.random() * 4294967295) >>> 0;
 const pad = (n) => String(n).padStart(2, "0");
 const isoDate = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-const nowHHMM = () => { const d = new Date(); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+const clock = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+const mins = (ms) => Math.max(0, Math.floor(ms / 60000));
+const ago = (ms) => { const m = mins(Date.now() - ms); return m < 1 ? "just now" : m + " min"; };
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const cleanCode = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
 function newCode() { let s = ""; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
 const cleanName = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 30);
-
-function fmt(start, mins) { const p = String(start || "19:00").split(":"); let m = (+p[0]) * 60 + (+p[1] || 0) + mins; m = ((m % 1440) + 1440) % 1440; return pad(Math.floor(m / 60)) + ":" + pad(m % 60); }
 function dateStr(d) { const p = String(d || "").split("-"); if (p.length !== 3) return ""; const dt = new Date(+p[0], +p[1] - 1, +p[2]); if (isNaN(dt)) return ""; return dt.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }); }
-function hrs(m) { const h = m / 60; return (Math.round(h * 100) / 100) + (h === 1 ? " hour" : " hours"); }
-function minLab(m) { return m < 60 ? m + " min" : (m % 60 ? Math.floor(m / 60) + " h " + (m % 60) + " min" : (m / 60) + (m === 60 ? " hour" : " hours")); }
-function inCourts(r, n) { for (let i = 0; i < r.courts.length; i++) if (r.courts[i].indexOf(n) >= 0) return i; return -1; }
 
 // ---------- state ----------
 let code = cleanCode(new URLSearchParams(location.search).get("s"));
 let store = null, storeErr = "", slow = false;
-let sess = null, draft = null, sessLoaded = false, players = [], playersLoaded = false;
-let saveTimer = null, saveStatus = "", rosterTimer = null, deferredRender = false;
-let msg = "", copyText = null, swapSel = null, confirmEnd = false, formErr = {}, busy = false;
-let onlyMine = lsGet("lineup.mine") === "1", hideDone = lsGet("lineup.hide") !== "0";
+let sess = null, st = null, sessLoaded = false, players = [];
+let msg = "", copyText = null, confirmEnd = false, formErr = {}, busy = false, pending = 0, deferredRender = false, fillTimer = null;
 let installEvt = null, hideInstall = lsGet("lineup.noinstall") === "1";
 let LOOKS = {};
 const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
@@ -41,55 +37,81 @@ const myDoc = () => (store ? players.find((p) => p.id === store.uid) : null);
 const myName = () => { const d = myDoc(); return d ? d.name : ""; };
 const pc = (n, s) => piece(n, s, LOOKS);
 const shareUrl = () => location.origin + location.pathname + "?s=" + code;
+const live = () => !!(st && st.started && !st.ended);
 
 function recent() { try { return JSON.parse(lsGet("lineup.recent") || "[]"); } catch (e) { return []; } }
-function remember(st) {
+function remember(s) {
   const list = recent().filter((r) => r.code !== code);
-  list.unshift({ code, title: st.title, date: st.date });
+  list.unshift({ code, title: s.title, date: s.date });
   lsSet("lineup.recent", JSON.stringify(list.slice(0, 8)));
 }
 
-// ---------- session logic ----------
 function newState(f) {
-  const courts = Math.max(1, Math.min(20, +f.courts || 2));
-  return { v: 2, title: f.title || "Badminton", date: f.date, start: f.start || "19:00", gameMin: +f.gameMin || 10, seed: rand32(),
-    blocks: [{ minutes: +f.minutes || 120, courts, players: [] }], courtPlan: [{ from: 0, courts }],
-    started: false, ended: false, rounds: [], doneThrough: -1 };
+  return { v: 3, title: f.title || "Badminton", date: f.date, start: f.start || "19:00", estMin: +f.estMin || 12,
+    courts: Math.max(1, Math.min(20, Math.round(+f.courts) || 2)), seed: rand32(), mix: true,
+    started: false, ended: false, startedAt: null, games: [] };
 }
-function courtsAt(st, i) { let c = st.courtPlan[0].courts; st.courtPlan.forEach((e) => { if (e.from <= i) c = e.courts; }); return c; }
-const presentNames = () => cleanNames(players.filter((p) => p.here).map((p) => p.name));
-// Round doneThrough+1 is on court now, so changes only reach the rounds after it.
-const lockFrom = () => draft.doneThrough + 2;
-function rebuild(from) {
-  const present = presentNames();
-  const rest = (i) => players.filter((p) => p.here && p.rest === i).map((p) => p.name);
-  regenerate(draft, from, { avail: () => present, courts: (i) => courtsAt(draft, i), rest });
+
+// ---------- writing changes ----------
+// Every game change is a transaction on the session: read the latest, apply the change, call the next game onto
+// any free court, write. Any phone in the session can do this, so the host's phone isn't needed for play to go on.
+async function change(fn, okMsg) {
+  pending++;
+  try {
+    await store.updateSession(code, (s) => { const r = fn(s); const f = fill(s, players, Date.now()); return r !== false || f; });
+    if (okMsg) msg = okMsg;
+  } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; }
+  pending--;
+  render();
 }
-// A player can ask to rest the next round that has not gone on court yet.
-const restRound = (st) => st.doneThrough + 2;
-const isResting = (p, st) => !!(p && st.started && p.here && p.rest === restRound(st));
-function nextFor(st, n) {
-  for (let i = st.doneThrough + 1; i < st.rounds.length; i++) { const ci = inCourts(st.rounds[i], n); if (ci >= 0) return { i, ci }; }
-  return null;
+async function setMe(id, data) {
+  try { await store.setPlayer(code, id, data); }
+  catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); }
+}
+// When someone checks in, rests or leaves, the first phone that notices calls a game onto any free court.
+function autoFill() {
+  clearTimeout(fillTimer);
+  if (!live() || !store) return;
+  if (!fill(clone(st), players, Date.now())) return;
+  fillTimer = setTimeout(() => {
+    if (live() && fill(clone(st), players, Date.now())) change(() => false);
+  }, 300 + Math.random() * 900);
+}
+
+const now = () => Date.now();
+const gameById = (s, id) => s.games.find((g) => g.id === id);
+function startGame(id) { change((s) => { const g = gameById(s, id); if (!g || g.status !== "called") return false; g.status = "playing"; g.startedAt = now(); }); }
+function endGame(id) {
+  change((s) => {
+    const g = gameById(s, id); if (!g || !isActive(g)) return false;
+    if (g.startedAt == null) g.startedAt = g.calledAt;
+    g.status = "done"; g.endedAt = now();
+  });
+}
+// Put a game that was marked finished by mistake back on court, as long as the next game there hasn't started.
+function canUndo(s, g) {
+  if (!g || g.status !== "done" || s.ended) return false;
+  const later = s.games.filter((x) => x.court === g.court && x.status !== "cancelled" && +x.id.slice(1) > +g.id.slice(1));
+  return later.every((x) => x.status === "called") && later.length <= 1 && now() - g.endedAt < 15 * 60000;
+}
+function undoGame(id) {
+  change((s) => {
+    const g = gameById(s, id); if (!canUndo(s, g)) return false;
+    s.games.forEach((x) => { if (x.court === g.court && x.status === "called") { x.status = "cancelled"; x.endedAt = now(); } });
+    g.status = "playing"; delete g.endedAt;
+  });
 }
 
 // ---------- page pieces ----------
 function who(n) { return '<span class="who">' + pc(n, 22) + '<span class="nm">' + esc(n) + "</span></span>"; }
-function chip(n, ri, swap) {
-  const cls = "chip" + (n === myName() ? " you" : "") + (swapSel && swapSel.r === ri && swapSel.n === n ? " sel" : "");
-  const inner = pc(n, 30) + '<span class="nm">' + esc(n) + "</span>";
-  if (swap) return '<button class="' + cls + '" data-act="swap" data-r="' + ri + '" data-n="' + esc(n) + '" title="Tap two names in this round to swap them">' + inner + "</button>";
-  return '<span class="' + cls + '">' + inner + "</span>";
-}
-function courtHtml(c, ci, ri, swap) {
-  return '<div class="court"><div class="court-n">Court ' + (ci + 1) + '</div><div class="court-body">'
-    + '<div class="team">' + chip(c[0], ri, swap) + chip(c[1], ri, swap) + "</div>"
-    + '<div class="net"><span>v</span></div>'
-    + '<div class="team">' + chip(c[2], ri, swap) + chip(c[3], ri, swap) + "</div></div></div>";
+function chip(n) { return '<span class="chip' + (n === myName() ? " you" : "") + '">' + pc(n, 30) + '<span class="nm">' + esc(n) + "</span></span>"; }
+function courtBody(p) {
+  return '<div class="court-body"><div class="team">' + chip(p[0]) + chip(p[1]) + '</div><div class="net"><span>v</span></div><div class="team">' + chip(p[2]) + chip(p[3]) + "</div></div>";
 }
 function field(label, ctrl) { return '<label class="field"><span>' + label + "</span>" + ctrl + "</label>"; }
 function sel(id, attrs, opts, val, lab) { return '<select id="' + id + '" ' + attrs + ">" + opts.map((o) => '<option value="' + o + '"' + (o == val ? " selected" : "") + ">" + (lab ? lab(o) : o) + "</option>").join("") + "</select>"; }
 const errHtml = (k) => (formErr[k] ? '<p class="w">' + esc(formErr[k]) + "</p>" : "");
+const minOpts = [6, 8, 10, 12, 15, 18, 20, 25];
 
 function installHtml() {
   if (standalone || hideInstall) return "";
@@ -107,173 +129,212 @@ function noticesHtml() {
 
 // ---------- home ----------
 function homeHtml() {
-  const today = isoDate(new Date());
   let h = '<header class="top"><div><h1>Badminton Line-Up</h1><p class="meta">Fair doubles for social badminton: who plays on which court, and when.</p></div></header>';
   h += noticesHtml() + installHtml();
   h += '<form class="card" id="f-join"><h2>Join a session</h2><p class="hint">Enter the code the host gave you, or open the link they shared.</p>'
     + '<div class="joinrow"><input id="j-code" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="CODE" aria-label="Session code"><button class="btn primary" type="submit">Join</button></div>' + errHtml("join") + "</form>";
-  h += '<form class="card" id="f-host"><h2>Host a session</h2><p class="hint">You get a code and a link to share. Players register their own names, then check in when they arrive.</p><div class="fields">'
+  h += '<form class="card" id="f-host"><h2>Host a session</h2><p class="hint">You get a code and a link to share. Players register their names, check in when they arrive, and mark their own games started and finished.</p><div class="fields">'
     + field("Name", '<input id="h-title" value="Badminton" maxlength="40">')
-    + field("Date", '<input id="h-date" type="date" value="' + today + '">')
+    + field("Date", '<input id="h-date" type="date" value="' + isoDate(new Date()) + '">')
     + field("Planned start", '<input id="h-start" type="time" value="19:00">')
-    + field("Length", sel("h-min", "", [30, 45, 60, 90, 120, 150, 180, 240], 120, minLab))
     + field("Courts", '<input id="h-courts" type="number" inputmode="numeric" min="1" max="20" value="2">')
-    + field("Minutes per game", sel("h-game", "", [6, 8, 10, 12, 15, 20], 10))
-    + '</div>' + errHtml("host") + '<div class="row"><button class="btn primary" type="submit"' + (busy ? " disabled" : "") + ">" + (busy ? "Creating…" : "Create session") + "</button></div></form>";
+    + field("Rough minutes per game", sel("h-est", "", minOpts, 12))
+    + "</div>" + errHtml("host") + '<div class="row"><button class="btn primary" type="submit"' + (busy ? " disabled" : "") + ">" + (busy ? "Creating…" : "Create session") + "</button></div></form>";
   const r = recent();
   if (r.length) {
     h += '<section class="card"><h2>Recent sessions</h2><ul class="plist">';
-    r.forEach((s) => { h += '<li class="prow"><a class="rlink" href="?s=' + esc(s.code) + '"><b>' + esc(s.title || "Badminton") + "</b> " + '<span class="hint">' + esc(dateStr(s.date)) + " · " + esc(s.code) + "</span></a></li>"; });
+    r.forEach((s) => { h += '<li class="prow"><a class="rlink" href="?s=' + esc(s.code) + '"><b>' + esc(s.title || "Badminton") + '</b> <span class="hint">' + esc(dateStr(s.date)) + " · " + esc(s.code) + "</span></a></li>"; });
     h += "</ul></section>";
   }
   return h;
 }
 
-// ---------- session screen ----------
-function headerHtml(st) {
-  const tm = st.blocks[0].minutes;
-  let h = '<header class="top"><div><p class="crumb"><a href="./">Badminton Line-Up</a></p><h1>' + esc(st.title || "Badminton") + (isHost() ? '<span class="badge">Host</span>' : "") + "</h1>"
-    + '<p class="meta">' + esc(dateStr(st.date)) + (dateStr(st.date) ? " · " : "") + (st.started ? "Started " : "From ") + fmt(st.start, 0) + "–" + fmt(st.start, tm) + " · " + hrs(tm) + " · " + st.gameMin + "-minute games</p></div>"
+// ---------- session ----------
+function headerHtml() {
+  const H = history(st.games), played = st.games.filter((g) => g.status === "done").length;
+  let meta = esc(dateStr(st.date));
+  if (!st.started) meta += (meta ? " · " : "") + "Planned start " + esc(st.start) + " · " + st.courts + " court" + (st.courts === 1 ? "" : "s");
+  else meta += (meta ? " · " : "") + "Started " + clock(st.startedAt) + " · " + st.courts + " court" + (st.courts === 1 ? "" : "s") + " · " + played + " game" + (played === 1 ? "" : "s") + " played" + (played ? " · about " + typicalMinutes(st) + " min each" : "");
+  if (st.ended) meta += " · Finished";
+  return '<header class="top"><div><p class="crumb"><a href="./">Badminton Line-Up</a></p><h1>' + esc(st.title || "Badminton") + (isHost() ? '<span class="badge">Host</span>' : "") + "</h1>"
+    + '<p class="meta">' + meta + "</p></div>"
     + '<div class="codebox"><span class="lbl">Code</span><span class="code">' + esc(code) + '</span><div class="row"><button class="btn" data-act="share">Share link</button>' + (st.started ? '<button class="btn" data-act="copy">Copy as text</button>' : "") + "</div></div></header>";
-  if (isHost()) h += '<p class="status" id="savestatus" role="status">' + esc(saveStatus) + "</p>";
-  return h;
 }
 
-function youHtml(st, slots) {
+function forecast() {
+  if (!live()) return [];
+  return lookAhead(st, players, now(), Math.max(2, st.courts * 2));
+}
+
+function youHtml(fc) {
   const d = myDoc();
   if (!d) {
     if (st.ended) return "";
-    return '<form class="card me" id="f-name"><h2>Join this session</h2><p class="hint">Use the name people know you by. It appears on the court list.</p>'
+    return '<form class="card me" id="f-name"><h2>Join this session</h2><p class="hint">Use the name people know you by. It appears on the courts.</p>'
       + '<div class="joinrow"><input id="n-name" maxlength="30" autocomplete="nickname" placeholder="Your name" aria-label="Your name"><button class="btn primary" type="submit">Join</button></div>' + errHtml("name") + "</form>";
   }
-  let h = '<section class="me"><div class="me-card"><button class="pbtn" data-act="mylook" title="Change your piece">' + pc(d.name, 56) + '</button><div class="next">'
-    + '<span class="big">' + esc(d.name) + ' <span class="pill' + (d.here ? " on" : "") + '">' + (d.here ? "Checked in" : "Not checked in") + "</span></span>";
-  if (st.ended) h += '<span class="sub">This session has finished.</span>';
-  else if (!st.started) h += "<span>" + (d.here ? "You’re checked in. Games start when the host presses Start play." : "When you get to the court, check in so the host can put you in a game.") + "</span>";
-  else if (!d.here) h += "<span>You’re not in any games. Check in when you’re ready to play.</span>";
-  else {
-    const nx = nextFor(st, d.name);
-    if (nx) {
-      const r = st.rounds[nx.i], c = r.courts[nx.ci], pos = c.indexOf(d.name), partner = c[pos ^ 1], opp = pos < 2 ? [c[2], c[3]] : [c[0], c[1]];
-      h += nx.i === st.doneThrough + 1 ? '<span class="big2">You’re on court now: Court ' + (nx.ci + 1) + "</span>"
-        : '<span class="big2">Next game: Round ' + (nx.i + 1) + " · Court " + (nx.ci + 1) + '</span><span class="sub">About ' + fmt(st.start, slots[nx.i].startMin) + (nx.i === st.doneThrough + 2 ? ", straight after this round" : "") + "</span>";
-      h += '<span class="line">With ' + who(partner) + " against " + who(opp[0]) + " and " + who(opp[1]) + "</span>";
-    } else if (isResting(d, st)) h += "<span>You’re resting in round " + (restRound(st) + 1) + ". You’ll be back in the games after that.</span>";
-    else h += "<span>You’re checked in. You’ll be put into the games from the next round.</span>";
-    if (isResting(d, st) && nx) h += '<span class="sub">Resting in round ' + (restRound(st) + 1) + ".</span>";
-    const S = statsOf(st.rounds), D = statsOf(st.rounds, st.doneThrough);
-    h += '<span class="sub num">' + (S.games[d.name] || 0) + " games planned · " + (D.games[d.name] || 0) + " played</span>";
+  const H = history(st.games), g = H.busy[d.name];
+  const status = !d.here ? "Not checked in" : d.rest ? "Resting" : g ? (g.status === "playing" ? "Playing" : "Called") : "Checked in";
+  let h = '<section class="me' + (g && live() ? " hot" : "") + '"><div class="me-card"><button class="pbtn" data-act="mylook" title="Change your piece">' + pc(d.name, 56) + '</button><div class="next">'
+    + '<span class="big">' + esc(d.name) + ' <span class="pill' + (d.here && !d.rest ? " on" : "") + '">' + status + "</span></span>";
+  const buttons = [];
+  if (st.ended) h += '<span class="sub">This session has finished. You played ' + (H.done[d.name] || 0) + " games.</span>";
+  else if (!d.here) {
+    h += "<span>" + (st.started ? "Check in when you’re at the court and you’ll go into the queue." : "When you get to the court, check in. Games start when the host presses Start play.") + "</span>";
+    buttons.push('<button class="btn primary" data-act="me-in">Check in: I’m at the court</button>');
+  } else if (!st.started) {
+    h += "<span>You’re checked in. Games start when the host presses Start play.</span>";
+    buttons.push('<button class="btn" data-act="me-out">Check out</button>');
+  } else if (g) {
+    const pos = g.players.indexOf(d.name), partner = g.players[pos ^ 1], opp = pos < 2 ? [g.players[2], g.players[3]] : [g.players[0], g.players[1]];
+    h += g.status === "called" ? '<span class="big2">Go to Court ' + g.court + "</span>" : '<span class="big2">On Court ' + g.court + " · " + ago(g.startedAt) + "</span>";
+    h += '<span class="line">With ' + who(partner) + " against " + who(opp[0]) + " and " + who(opp[1]) + "</span>";
+    if (g.status === "called") buttons.push('<button class="btn primary" data-act="g-start" data-id="' + g.id + '">We’ve started</button>');
+    buttons.push('<button class="btn ' + (g.status === "playing" ? "primary" : "") + '" data-act="g-end" data-id="' + g.id + '">Game finished</button>');
+    if (d.rest) h += '<span class="sub">You’ll rest after this game.</span>';
+    buttons.push(d.rest ? '<button class="btn" data-act="me-ready">Keep playing after this</button>' : '<button class="btn ghost" data-act="me-rest">Rest after this game</button>');
+  } else if (d.rest) {
+    h += "<span>You’re resting and won’t be called. Tap Ready when you want to play again; you’ll join the back of the queue.</span>";
+    buttons.push('<button class="btn primary" data-act="me-ready">Ready to play</button>', '<button class="btn ghost" data-act="me-out">Check out</button>');
+  } else {
+    const q = waiting(st, players), qi = q.findIndex((x) => x.name === d.name), f = fc.find((x) => x.players.indexOf(d.name) >= 0);
+    if (f) {
+      const pos = f.players.indexOf(d.name), partner = f.players[pos ^ 1], opp = pos < 2 ? [f.players[2], f.players[3]] : [f.players[0], f.players[1]];
+      h += '<span class="big2">Likely next: Court ' + f.court + '</span><span class="sub">About ' + clock(f.at) + ". " + (qi >= 0 ? "You’re " + ordinal(qi + 1) + " in the queue." : "") + "</span>";
+      h += '<span class="line">Probably with ' + who(partner) + " against " + who(opp[0]) + " and " + who(opp[1]) + "</span>";
+    } else h += "<span>You’re " + ordinal(qi + 1) + " in the queue. You’ll be called when a court comes free and there are four of you waiting.</span>";
+    buttons.push('<button class="btn" data-act="me-rest">Rest: skip my turn</button>', '<button class="btn ghost" data-act="me-out">Check out</button>');
   }
+  if (st.started) h += '<span class="sub num">' + (H.done[d.name] || 0) + " games played</span>";
   h += "</div></div>";
-  if (!st.ended) h += '<div class="row"><button class="btn ' + (d.here ? "" : "primary") + '" data-act="me-here">' + (d.here ? "Check out" : "Check in: I’m at the court") + "</button>"
-    + (st.started && d.here && restRound(st) < st.rounds.length ? '<button class="btn" data-act="me-rest">' + (isResting(d, st) ? "Cancel rest" : "Rest round " + (restRound(st) + 1)) + "</button>" : "")
-    + (!st.started ? '<button class="btn ghost" data-act="leave">Leave session</button>' : "") + "</div>";
+  if (buttons.length) h += '<div class="row">' + buttons.join("") + "</div>";
+  if (!st.started && !st.ended) h += '<div class="row"><button class="btn ghost" data-act="leave">Leave session</button></div>';
   return h + '<p class="hint">Tap your piece to change its colour, hat or glasses.</p></section>';
 }
+function ordinal(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
-function hostHtml(st, slots) {
-  const here = presentNames().length;
+function hostHtml() {
+  const here = players.filter((p) => p.here && !p.rest).length;
   let h = '<section class="card host"><h2>You’re hosting</h2>';
   if (!st.started) {
     h += '<div class="fields">'
       + field("Name", '<input id="s-title" data-f="title" maxlength="40" value="' + esc(st.title) + '">')
       + field("Date", '<input id="s-date" type="date" data-f="date" value="' + esc(st.date) + '">')
       + field("Planned start", '<input id="s-start" type="time" data-f="start" value="' + esc(st.start) + '">')
-      + field("Length", sel("s-min", 'data-f="minutes"', [30, 45, 60, 90, 120, 150, 180, 240], st.blocks[0].minutes, minLab))
-      + field("Courts", '<input id="s-courts" type="number" inputmode="numeric" min="1" max="20" data-f="courts" value="' + courtsAt(st, 0) + '">')
-      + field("Minutes per game", sel("s-game", 'data-f="gameMin"', [6, 8, 10, 12, 15, 20], st.gameMin))
+      + field("Courts", '<input id="s-courts" type="number" inputmode="numeric" min="1" max="20" data-f="courts" value="' + st.courts + '">')
+      + field("Rough minutes per game", sel("s-est", 'data-f="estMin"', minOpts, st.estMin))
       + "</div>";
-    const used = Math.min(courtsAt(st, 0), Math.floor(here / 4));
-    h += "<p>" + here + " checked in of " + players.length + " registered. " + (here >= 4 ? used * 4 + " will play on " + used + " court" + (used === 1 ? "" : "s") + " in the first round" + (here - used * 4 ? ", " + (here - used * 4) + " sitting out." : ".") : "At least 4 people need to be checked in to start.") + "</p>";
+    const used = Math.min(st.courts, Math.floor(here / 4));
+    h += "<p>" + here + " ready to play, " + players.length + " registered. " + (here >= 4 ? used * 4 + " go on " + used + " court" + (used === 1 ? "" : "s") + " straight away" + (here - used * 4 ? "; " + (here - used * 4) + " start in the queue." : ".") : "At least 4 people need to be checked in to start.") + "</p>";
     h += '<div class="row"><button class="btn primary big-btn" data-act="start"' + (here < 4 ? " disabled" : "") + ">Start play</button></div>"
-      + '<p class="hint">Round 1 goes on court as soon as you press Start play, and game times are counted from then. Keep this app open during the session: when people check in or out, your phone rebuilds the rounds for everyone.</p>';
+      + '<p class="hint">After that the app runs itself: players tap “Game finished”, and the four who have waited longest are called to that court.</p>';
   } else if (!st.ended) {
-    const cur = st.doneThrough + 1, nextCourts = courtsAt(st, lockFrom());
-    if (cur < st.rounds.length) h += "<p>Round " + (cur + 1) + " is on court. Tap <b>Round " + (cur + 1) + " finished</b> when it ends to send the next round on.</p>";
-    else h += "<p>All rounds are finished.</p>";
-    h += '<div class="row">' + (cur < st.rounds.length ? '<button class="btn primary" data-act="finish">Round ' + (cur + 1) + " finished</button>" : "")
-      + (st.doneThrough >= 0 ? '<button class="btn" data-act="unfinish">Undo</button>' : "") + "</div>";
-    h += '<div class="stepper"><span>Courts from round ' + (lockFrom() + 1) + '</span><button class="btn" data-act="court-dec" aria-label="One fewer court"' + (nextCourts <= 1 ? " disabled" : "") + '>−</button><b class="num">' + nextCourts + '</b><button class="btn" data-act="court-inc" aria-label="One more court">+</button></div>';
-    h += '<div class="fields">' + field("Session length", sel("s-min2", 'data-f="minutes"', [30, 45, 60, 90, 120, 150, 180, 240].concat(st.blocks[0].minutes).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b), st.blocks[0].minutes, minLab)) + "</div>";
-    h += '<p class="hint">' + here + " checked in. Players can ask to rest the next round from their own phone. Tap two names in an upcoming round to swap them; the rounds after it rebalance.</p>";
-    h += '<div class="row"><button class="btn" data-act="reshuffle">Reshuffle upcoming rounds</button>'
-      + (confirmEnd ? '<button class="btn danger" data-act="end2">Yes, end the session</button><button class="btn" data-act="end0">Cancel</button>' : '<button class="btn danger" data-act="end1">End session</button>') + "</div>";
-  } else {
-    h += '<p>The session has ended. Players can still see the results.</p><div class="row"><button class="btn" data-act="reopen">Reopen session</button></div>';
-  }
+    h += '<div class="stepper"><span>Courts</span><button class="btn" data-act="court-dec" aria-label="One fewer court"' + (st.courts <= 1 ? " disabled" : "") + '>−</button><b class="num">' + st.courts + '</b><button class="btn" data-act="court-inc" aria-label="One more court">+</button></div>'
+      + '<p class="hint">Removing a court lets the game on it finish; nobody new is called there.</p>'
+      + '<label class="check"><input type="checkbox" id="mix"' + (st.mix !== false ? " checked" : "") + "> Mix up groups</label>"
+      + '<p class="hint">Stops the same four from being called together again and again, which happens when everyone finishes at the same pace. It sometimes means someone plays two games in a row.</p>'
+      + '<p class="hint">You can mark any game started or finished, check people in or out, and put them on a rest.</p>'
+      + '<div class="row">' + (confirmEnd ? '<button class="btn danger" data-act="end2">Yes, end the session</button><button class="btn" data-act="end0">Cancel</button>' : '<button class="btn danger" data-act="end1">End session</button>') + "</div>";
+  } else h += '<p>The session has ended. Players can still see the results.</p><div class="row"><button class="btn" data-act="reopen">Reopen session</button></div>';
   return h + "</section>";
 }
 
-function playersHtml(st) {
-  const host = isHost(), S = st.started ? statsOf(st.rounds) : null;
-  const list = players.slice().sort((a, b) => (b.here - a.here) || cmpName(a.name, b.name));
-  const here = list.filter((p) => p.here).length;
-  let h = '<section class="sec"><h2 class="sec-h">Players <span class="count num">' + here + " checked in · " + list.length + " registered</span></h2>";
+function courtsHtml() {
+  const me = myName(), host = isHost();
+  let h = '<section class="sec"><h2 class="sec-h">Courts</h2><div class="courts-live">';
+  const maxCourt = Math.max(st.courts, ...st.games.filter(isActive).map((g) => g.court));
+  for (let c = 1; c <= maxCourt; c++) {
+    const g = st.games.find((x) => isActive(x) && x.court === c);
+    const lastDone = st.games.filter((x) => x.court === c && x.status === "done").pop();
+    const mine = g && me && g.players.indexOf(me) >= 0, can = g && (host || mine);
+    h += '<article class="round' + (mine ? " next" : "") + '"><div class="round-h"><span class="rn">Court ' + c + "</span>";
+    if (!g) h += '<span class="pill">' + (c > st.courts ? "Closed" : "Free") + "</span></div>"
+      + '<p class="hint">' + (c > st.courts ? "Not in use any more." : "Waiting for four players to be free.") + "</p>";
+    else {
+      h += g.status === "playing" ? '<span class="pill on">Playing · ' + ago(g.startedAt) + "</span>" : '<span class="pill soon">Called ' + (ago(g.calledAt) === "just now" ? "just now" : ago(g.calledAt) + " ago") + "</span>";
+      h += "</div>" + '<div class="court">' + courtBody(g.players) + "</div>";
+      if (can) h += '<div class="row">' + (g.status === "called" ? '<button class="btn" data-act="g-start" data-id="' + g.id + '">Started</button>' : "")
+        + '<button class="btn primary" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>';
+    }
+    if (lastDone && canUndo(st, lastDone) && (host || (me && lastDone.players.indexOf(me) >= 0))) {
+      h += '<p class="hint">Last game here finished ' + ago(lastDone.endedAt) + ' ago. <button class="link" data-act="g-undo" data-id="' + lastDone.id + '">Not finished? Put it back</button></p>';
+    }
+    h += "</article>";
+  }
+  return h + "</div></section>";
+}
+
+function upNextHtml(fc) {
+  const q = waiting(st, players);
+  let h = '<section class="sec"><h2 class="sec-h">Up next <span class="count num">' + q.length + " waiting</span></h2>";
+  if (fc.length) {
+    h += '<p class="hint">A guess from who is waiting and when games usually end. It changes as games finish.</p><div class="upnext">';
+    fc.forEach((f) => { h += '<div class="un"><div class="un-h"><span>Court ' + f.court + '</span><span class="num">about ' + clock(f.at) + "</span></div>" + '<div class="un-p">' + f.players.map((n) => chip(n)).join("") + "</div></div>"; });
+    h += "</div>";
+  }
+  if (q.length) h += '<div class="sit"><span class="lbl">Waiting now</span>' + q.map((x) => chip(x.name)).join("") + "</div>";
+  if (!q.length) h += '<p class="hint">Nobody is waiting.</p>';
+  return h + "</section>";
+}
+
+function playersHtml() {
+  const host = isHost(), H = history(st.games);
+  const rank = (p) => (!p.here ? 3 : p.rest ? 2 : 0);
+  const list = players.slice().sort((a, b) => (rank(a) - rank(b)) || cmpName(a.name, b.name));
+  const ready = list.filter((p) => p.here && !p.rest).length;
+  let h = '<section class="sec"><h2 class="sec-h">Players <span class="count num">' + ready + " ready · " + list.length + " registered</span></h2>";
   if (!list.length) h += '<p class="hint">Nobody has registered yet. Share the link or the code ' + esc(code) + ".</p>";
   else {
     h += '<ul class="plist">';
     list.forEach((p) => {
-      const mine = store && p.id === store.uid, inRounds = st.rounds.some((r) => inCourts(r, p.name) >= 0 || r.sit.indexOf(p.name) >= 0);
+      const mine = store && p.id === store.uid, g = H.busy[p.name];
+      const pill = !p.here ? '<span class="pill">Not here</span>' : p.rest ? '<span class="pill soon">Resting</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" : '<span class="pill on">Here</span>';
       h += '<li class="prow' + (p.here ? "" : " out") + '">' + pc(p.name, 30) + '<span class="pname">' + esc(p.name) + (mine ? ' <span class="hint">(you)</span>' : "") + "</span>"
-        + (S ? '<span class="hint num">' + (S.games[p.name] || 0) + " games</span>" : "")
-        + (isResting(p, st) ? '<span class="pill soon">Resting round ' + (restRound(st) + 1) + "</span>" : "")
-        + '<span class="pill' + (p.here ? " on" : "") + '">' + (p.here ? "Here" : "Not here") + "</span>";
+        + (st.started ? '<span class="hint num">' + (H.done[p.name] || 0) + " played</span>" : "") + pill;
       if (host && !st.ended) {
-        h += '<span class="pact"><button class="btn sm" data-act="p-here" data-id="' + esc(p.id) + '">' + (p.here ? "Check out" : "Check in") + "</button>"
-          + (!inRounds && !mine ? '<button class="btn sm ghost" data-act="p-remove" data-id="' + esc(p.id) + '" aria-label="Remove ' + esc(p.name) + '">Remove</button>' : "") + "</span>";
+        h += '<span class="pact">';
+        if (!p.here) h += '<button class="btn sm" data-act="p-in" data-id="' + esc(p.id) + '">Check in</button>';
+        else {
+          if (st.started) h += '<button class="btn sm" data-act="' + (p.rest ? "p-ready" : "p-rest") + '" data-id="' + esc(p.id) + '">' + (p.rest ? "Ready" : "Rest") + "</button>";
+          h += '<button class="btn sm ghost" data-act="p-out" data-id="' + esc(p.id) + '">Out</button>';
+        }
+        if (!H.games[p.name] && !mine) h += '<button class="btn sm ghost" data-act="p-remove" data-id="' + esc(p.id) + '" aria-label="Remove ' + esc(p.name) + '">✕</button>';
+        h += "</span>";
       }
       h += "</li>";
     });
     h += "</ul>";
   }
-  if (host && !st.ended) {
-    h += '<form class="joinrow" id="f-add"><input id="a-name" maxlength="30" placeholder="Add someone without a phone" aria-label="Player name"><button class="btn" type="submit">Add and check in</button></form>' + errHtml("add");
-  }
+  if (host && !st.ended) h += '<form class="joinrow" id="f-add"><input id="a-name" maxlength="30" placeholder="Add someone without a phone" aria-label="Player name"><button class="btn" type="submit">Add and check in</button></form>' + errHtml("add");
   return h + "</section>";
 }
 
-function scheduleHtml(st, slots) {
-  let h = '<section class="sec"><h2 class="sec-h">Games</h2><div class="filters">';
-  if (myName()) h += '<label><input type="checkbox" id="flt-mine"' + (onlyMine ? " checked" : "") + "> Only my games</label>";
-  if (st.doneThrough >= 0) h += '<label><input type="checkbox" id="flt-done"' + (hideDone ? " checked" : "") + "> Hide finished rounds</label>";
-  h += '</div><div class="rounds">';
-  let shown = 0;
-  slots.forEach((sl, i) => {
-    const r = st.rounds[i]; if (!r) return;
-    const done = i <= st.doneThrough, now = i === st.doneThrough + 1 && !st.ended, nxt = i === st.doneThrough + 2 && !st.ended;
-    if (done && hideDone) return;
-    if (onlyMine && myName() && inCourts(r, myName()) < 0) return;
-    shown++;
-    const swap = isHost() && !done && !st.ended;
-    const pill = done ? '<span class="pill">Finished</span>' : now ? '<span class="pill on">On court now</span>' : nxt ? '<span class="pill soon">Next</span>' : "";
-    const fin = isHost() && now ? '<button class="btn primary sm" data-act="finish">Finished</button>' : "";
-    h += '<article class="round' + (done ? " done" : "") + (now ? " next" : "") + '"><div class="round-h"><span class="rn">Round ' + (i + 1) + '</span><span class="time">' + fmt(st.start, sl.startMin) + "–" + fmt(st.start, sl.startMin + st.gameMin) + "</span>" + pill + fin + "</div>";
-    if (r.courts.length) h += '<div class="courts">' + r.courts.map((c, ci) => courtHtml(c, ci, i, swap)).join("") + "</div>";
-    else h += '<p class="hint">Fewer than 4 players checked in, so no game this round.</p>';
-    if (r.sit.length) h += '<div class="sit"><span class="lbl">Sitting out</span>' + r.sit.map((n) => chip(n, i, swap)).join("") + "</div>";
-    if (r.rest && r.rest.length) h += '<div class="sit"><span class="lbl">Resting</span>' + r.rest.map((n) => chip(n, i, false)).join("") + "</div>";
-    h += "</article>";
+function finishedHtml() {
+  const done = st.games.filter((g) => g.status === "done").slice().reverse();
+  if (!done.length) return "";
+  let h = '<details class="sec"><summary class="sec-h">Finished games <span class="count num">' + done.length + "</span></summary><ul class=\"plist\">";
+  done.forEach((g) => {
+    h += '<li class="prow"><span class="hint num">' + clock(g.startedAt) + "–" + clock(g.endedAt) + " · C" + g.court + '</span><span class="pname">' + esc(g.players[0]) + " & " + esc(g.players[1]) + " v " + esc(g.players[2]) + " & " + esc(g.players[3]) + "</span></li>";
   });
-  if (!shown) h += '<p class="hint">Nothing to show with these filters.</p>';
-  return h + "</div></section>";
+  return h + "</ul></details>";
 }
 
 function sessionHtml() {
-  const st = draft, slots = slotList(st);
-  let h = headerHtml(st) + noticesHtml() + installHtml() + youHtml(st, slots);
-  if (isHost()) h += hostHtml(st, slots);
-  if (st.started) h += scheduleHtml(st, slots);
-  h += playersHtml(st);
+  const fc = forecast();
+  let h = headerHtml() + noticesHtml() + installHtml() + youHtml(fc);
+  if (isHost()) h += hostHtml();
+  if (st.started) h += courtsHtml();
+  if (live()) h += upNextHtml(fc);
+  h += playersHtml();
+  if (st.started) h += finishedHtml();
   return h;
 }
 
-function asText(st) {
-  const slots = slotList(st);
-  let out = (st.title || "Badminton") + " — " + dateStr(st.date) + ", " + fmt(st.start, 0) + "\n\n";
-  slots.forEach((sl, i) => {
-    const r = st.rounds[i]; if (!r || i <= st.doneThrough) return;
-    out += "R" + (i + 1) + " " + fmt(st.start, sl.startMin) + "  " + r.courts.map((c, ci) => "C" + (ci + 1) + ": " + c[0] + " & " + c[1] + " v " + c[2] + " & " + c[3]).join(" | ") + (r.sit.length ? " | Out: " + r.sit.join(", ") : "") + (r.rest && r.rest.length ? " | Resting: " + r.rest.join(", ") : "") + "\n";
-  });
+function asText() {
+  let out = (st.title || "Badminton") + " — " + dateStr(st.date) + "\n\n";
+  st.games.filter(isActive).sort((a, b) => a.court - b.court).forEach((g) => { out += "Court " + g.court + ": " + g.players[0] + " & " + g.players[1] + " v " + g.players[2] + " & " + g.players[3] + "\n"; });
+  const fc = forecast();
+  if (fc.length) { out += "\nLikely next:\n"; fc.forEach((f) => { out += "~" + clock(f.at) + " Court " + f.court + ": " + f.players[0] + " & " + f.players[1] + " v " + f.players[2] + " & " + f.players[3] + "\n"; }); }
   return out + "\nJoin and check in: " + shareUrl() + "\n";
 }
 
@@ -281,6 +342,7 @@ function asText(st) {
 function render() {
   deferredRender = false;
   LOOKS = {}; players.forEach((p) => { LOOKS[p.name] = p.look; });
+  const open = Array.from($app.querySelectorAll("details[open]")).length > 0;
   let h;
   if (!code) h = homeHtml();
   else if (storeErr) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><p class="w">' + esc(storeErr) + '</p><p><a href="./">Back to the start</a></p>';
@@ -288,44 +350,14 @@ function render() {
   else if (!sess) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><section class="card"><h2>No session with code ' + esc(code) + '</h2><p>Check the code with the host. Codes are 5 letters and numbers.</p><div class="row"><a class="btn" href="./">Back to the start</a></div></section>';
   else h = sessionHtml();
   $app.innerHTML = h;
+  if (open) $app.querySelectorAll("details").forEach((d) => { d.open = true; });
 }
 function safeRender() {
   const a = document.activeElement;
-  if (a && $app.contains(a) && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "checkbox"))) { deferredRender = true; return; }
+  if (a && $app.contains(a) && (a.tagName === "TEXTAREA" || a.tagName === "SELECT" || (a.tagName === "INPUT" && a.type !== "checkbox"))) { deferredRender = true; return; }
   render();
 }
-function setStatus(s) { saveStatus = s; const el = document.getElementById("savestatus"); if (el) el.textContent = s; }
 
-// ---------- saving (host) ----------
-function changed() { msg = ""; render(); queueSave(); }
-function queueSave() {
-  clearTimeout(saveTimer);
-  setStatus("Saving…");
-  saveTimer = setTimeout(doSave, 500);
-}
-async function doSave() {
-  const snap = clone(draft);
-  try {
-    await store.saveSession(code, snap);
-    saveTimer = null;
-    setStatus(demo() ? "Saved on this device" : "Saved. Everyone sees this now.");
-  } catch (e) {
-    saveTimer = null;
-    setStatus("Not saved (" + ((e && e.code) || "error") + "). It will try again with your next change.");
-  }
-}
-// When people check in or out, the host's phone rebuilds the rounds that haven't started.
-function rosterChanged() {
-  if (!isHost() || !draft || !draft.started || draft.ended) return;
-  clearTimeout(rosterTimer);
-  rosterTimer = setTimeout(() => {
-    const before = JSON.stringify(draft.rounds);
-    rebuild(lockFrom());
-    if (JSON.stringify(draft.rounds) !== before) { safeRender(); queueSave(); }
-  }, 800);
-}
-
-async function act(fn) { try { await fn(); } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); } }
 function usedLooks(exceptId) { const u = {}; players.forEach((p) => { if (p.id !== exceptId && typeof p.look === "number") u[p.look] = 1; }); return u; }
 function nameTaken(name, exceptId) { const k = name.toLowerCase(); return players.some((p) => p.id !== exceptId && p.name.toLowerCase() === k); }
 
@@ -333,58 +365,55 @@ function nameTaken(name, exceptId) { const k = name.toLowerCase(); return player
 $app.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-act]"); if (!t || t.disabled) return;
   const a = t.dataset.act;
+  msg = "";
   if (a === "copy") {
-    const txt = asText(draft);
-    try { navigator.clipboard.writeText(txt).then(() => { msg = "Games copied. Paste them into your group chat."; copyText = null; render(); }, () => { copyText = txt; render(); }); }
+    const txt = asText();
+    try { navigator.clipboard.writeText(txt).then(() => { msg = "Copied. Paste it into your group chat."; copyText = null; render(); }, () => { copyText = txt; render(); }); }
     catch (err) { copyText = txt; render(); }
     return;
   }
   if (a === "share") {
-    const url = shareUrl(), text = "Join " + (draft ? draft.title : "the badminton session") + " (code " + code + ")";
-    if (navigator.share) { try { await navigator.share({ title: draft ? draft.title : "Badminton Line-Up", text, url }); } catch (err) {} return; }
+    const url = shareUrl(), text = "Join " + (st ? st.title : "the badminton session") + " (code " + code + ")";
+    if (navigator.share) { try { await navigator.share({ title: st ? st.title : "Badminton Line-Up", text, url }); } catch (err) {} return; }
     try { await navigator.clipboard.writeText(url); msg = "Link copied: " + url; } catch (err) { msg = "Share this link: " + url; }
     render(); return;
   }
   if (a === "closecopy") { copyText = null; render(); return; }
   if (a === "install") { if (installEvt) { installEvt.prompt(); try { await installEvt.userChoice; } catch (err) {} installEvt = null; render(); } return; }
   if (a === "noinstall") { hideInstall = true; lsSet("lineup.noinstall", "1"); render(); return; }
+  if (!st) return;
 
   const d = myDoc();
-  if (a === "me-here" && d) return act(() => store.setPlayer(code, d.id, { here: !d.here }));
-  if (a === "mylook" && d) return act(() => store.setPlayer(code, d.id, { look: freeLook(usedLooks(d.id), d.look) }));
-  if (a === "leave" && d) return act(() => store.removePlayer(code, d.id));
-  if (a === "me-rest" && d && draft) return act(() => store.setPlayer(code, d.id, { rest: isResting(d, draft) ? -1 : restRound(draft) }));
+  if (d) {
+    if (a === "me-in") return setMe(d.id, { here: true, rest: false, readyAt: now() });
+    if (a === "me-out") return setMe(d.id, { here: false, rest: false });
+    if (a === "me-rest") return setMe(d.id, { rest: true });
+    if (a === "me-ready") return setMe(d.id, history(st.games).busy[d.name] ? { rest: false } : { rest: false, readyAt: now() });
+    if (a === "mylook") return setMe(d.id, { look: freeLook(usedLooks(d.id), d.look) });
+    if (a === "leave") return act(() => store.removePlayer(code, d.id));
+  }
+  if (a === "g-start") return startGame(t.dataset.id);
+  if (a === "g-end") return endGame(t.dataset.id);
+  if (a === "g-undo") return undoGame(t.dataset.id);
 
-  if (!isHost() || !draft) return;
-  if (a === "p-here") { const p = players.find((x) => x.id === t.dataset.id); if (p) act(() => store.setPlayer(code, p.id, { here: !p.here })); return; }
-  if (a === "p-remove") { act(() => store.removePlayer(code, t.dataset.id)); return; }
+  if (!isHost()) return;
+  const p = players.find((x) => x.id === t.dataset.id);
+  if (a === "p-in" && p) return setMe(p.id, { here: true, rest: false, readyAt: now() });
+  if (a === "p-out" && p) return setMe(p.id, { here: false, rest: false });
+  if (a === "p-rest" && p) return setMe(p.id, { rest: true });
+  if (a === "p-ready" && p) return setMe(p.id, history(st.games).busy[p.name] ? { rest: false } : { rest: false, readyAt: now() });
+  if (a === "p-remove") return act(() => store.removePlayer(code, t.dataset.id));
   if (a === "start") {
-    if (presentNames().length < 4) { msg = "At least 4 people need to be checked in to start."; render(); return; }
-    draft.started = true; draft.ended = false; draft.start = nowHHMM(); draft.date = isoDate(new Date());
-    draft.doneThrough = -1; draft.rounds = []; rebuild(0); changed(); return;
+    if (players.filter((x) => x.here && !x.rest).length < 4) { msg = "At least 4 people need to be checked in to start."; render(); return; }
+    return change((s) => { s.started = true; s.ended = false; s.startedAt = now(); s.date = isoDate(new Date()); s.games = []; });
   }
-  if (a === "finish") { if (draft.doneThrough + 1 < draft.rounds.length) { draft.doneThrough++; rebuild(lockFrom()); } changed(); return; }
-  if (a === "unfinish") { draft.doneThrough = Math.max(-1, draft.doneThrough - 1); changed(); return; }
-  if (a === "court-inc" || a === "court-dec") {
-    const from = lockFrom(), n = Math.max(1, Math.min(20, courtsAt(draft, from) + (a === "court-inc" ? 1 : -1)));
-    draft.courtPlan = draft.courtPlan.filter((x) => x.from < from || x.from === 0).map((x) => x);
-    if (from === 0) draft.courtPlan = [{ from: 0, courts: n }]; else draft.courtPlan.push({ from, courts: n });
-    rebuild(from); changed(); return;
-  }
-  if (a === "reshuffle") { draft.seed = rand32(); rebuild(lockFrom()); changed(); return; }
+  if (a === "court-inc" || a === "court-dec") { const dlt = a === "court-inc" ? 1 : -1; return change((s) => { s.courts = Math.max(1, Math.min(20, s.courts + dlt)); }); }
   if (a === "end1") { confirmEnd = true; render(); return; }
   if (a === "end0") { confirmEnd = false; render(); return; }
-  if (a === "end2") { confirmEnd = false; draft.ended = true; changed(); return; }
-  if (a === "reopen") { draft.ended = false; rebuild(lockFrom()); changed(); return; }
-  if (a === "swap") {
-    const ri = +t.dataset.r, n = t.dataset.n;
-    if (!swapSel || swapSel.r !== ri) { swapSel = { r: ri, n }; render(); return; }
-    if (swapSel.n === n) { swapSel = null; render(); return; }
-    const x = swapSel.n, y = n, rep = (v) => (v === x ? y : v === y ? x : v), r = draft.rounds[ri];
-    r.courts = r.courts.map((c) => c.map(rep)); r.sit = r.sit.map(rep).sort(cmpName);
-    swapSel = null; rebuild(Math.max(ri + 1, lockFrom())); changed(); return;
-  }
+  if (a === "end2") { confirmEnd = false; return change((s) => { s.ended = true; s.games.forEach((g) => { if (g.status === "called") { g.status = "cancelled"; g.endedAt = now(); } else if (g.status === "playing") { g.status = "done"; g.endedAt = now(); } }); }); }
+  if (a === "reopen") return change((s) => { s.ended = false; });
 });
+async function act(fn) { try { await fn(); } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); } }
 
 $app.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -397,7 +426,7 @@ $app.addEventListener("submit", async (e) => {
   if (id === "f-host") {
     if (!store) { formErr.host = storeErr || "Still connecting. Try again in a moment."; render(); return; }
     const f = { title: document.getElementById("h-title").value.trim(), date: document.getElementById("h-date").value, start: document.getElementById("h-start").value,
-      minutes: document.getElementById("h-min").value, courts: document.getElementById("h-courts").value, gameMin: document.getElementById("h-game").value };
+      courts: document.getElementById("h-courts").value, estMin: document.getElementById("h-est").value };
     busy = true; formErr.host = ""; render();
     for (let tries = 0; tries < 5; tries++) {
       const c = newCode();
@@ -409,33 +438,35 @@ $app.addEventListener("submit", async (e) => {
   if (id === "f-name") {
     const name = cleanName(document.getElementById("n-name").value);
     if (!name) { formErr.name = "Type your name first."; render(); return; }
-    if (nameTaken(name, store.uid)) { formErr.name = "Someone called " + name + " has already joined. Add an initial, for example " + name + " " + "K."; render(); document.getElementById("n-name").value = name; return; }
+    if (nameTaken(name, store.uid)) { formErr.name = "Someone called " + name + " has already joined. Add an initial, for example " + name + " K."; render(); document.getElementById("n-name").value = name; return; }
     formErr.name = "";
-    return act(() => store.setPlayer(code, store.uid, { name, here: false, look: freeLook(usedLooks(store.uid)), joinedAt: Date.now() }));
+    return act(() => store.setPlayer(code, store.uid, { name, here: false, rest: false, look: freeLook(usedLooks(store.uid)), joinedAt: now() }));
   }
   if (id === "f-add" && isHost()) {
     const name = cleanName(document.getElementById("a-name").value);
     if (!name) return;
     if (nameTaken(name, null)) { formErr.add = name + " is already on the list."; render(); return; }
     formErr.add = "";
-    return act(() => store.setPlayer(code, store.newPlayerId(), { name, here: true, look: freeLook(usedLooks(null)), joinedAt: Date.now(), byHost: true }));
+    return act(() => store.setPlayer(code, store.newPlayerId(), { name, here: true, rest: false, readyAt: now(), look: freeLook(usedLooks(null)), joinedAt: now(), byHost: true }));
   }
 });
 
 $app.addEventListener("change", (e) => {
   const t = e.target;
-  if (t.id === "flt-mine") { onlyMine = t.checked; lsSet("lineup.mine", onlyMine ? "1" : "0"); render(); return; }
-  if (t.id === "flt-done") { hideDone = t.checked; lsSet("lineup.hide", hideDone ? "1" : "0"); render(); return; }
-  if (!isHost() || !draft || !t.dataset.f) return;
-  const f = t.dataset.f;
-  if (f === "minutes") { draft.blocks[0].minutes = +t.value; if (draft.started) rebuild(lockFrom()); }
-  else if (f === "courts") { const n = Math.max(1, Math.min(20, Math.round(+t.value) || 1)); draft.courtPlan = [{ from: 0, courts: n }]; draft.blocks[0].courts = n; }
-  else if (f === "gameMin") draft.gameMin = +t.value;
-  else draft[f] = f === "title" ? t.value.slice(0, 40) : t.value;
-  changed();
+  if (t.id === "mix" && isHost()) { const v = t.checked; change((s) => { s.mix = v; }); return; }
+  if (!isHost() || !st || !t.dataset.f) return;
+  const f = t.dataset.f, v = t.value;
+  change((s) => {
+    if (s.started) return false;
+    if (f === "courts") s.courts = Math.max(1, Math.min(20, Math.round(+v) || 1));
+    else if (f === "estMin") s.estMin = +v;
+    else s[f] = f === "title" ? v.slice(0, 40) : v;
+  });
 });
 $app.addEventListener("focusout", () => { if (deferredRender) setTimeout(() => { if (deferredRender) safeRender(); }, 0); });
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; safeRender(); });
+// Keep "playing 7 min" and the estimates current.
+setInterval(() => { if (live()) safeRender(); }, 30000);
 
 // ---------- start ----------
 render();
@@ -446,21 +477,15 @@ const slowTimer = setTimeout(() => { slow = true; if (code && !sessLoaded) rende
   if (!code) { render(); return; }
   store.watchSession(code, (s) => {
     clearTimeout(slowTimer);
-    sessLoaded = true;
-    if (saveTimer && sess) return; // the host has a change waiting to save; keep it
-    sess = s;
-    if (!s) { draft = null; render(); return; }
-    if (draft && JSON.stringify(s.state) === JSON.stringify(draft)) return;
-    draft = clone(s.state);
-    remember(draft);
-    safeRender();
-    rosterChanged();
+    sessLoaded = true; sess = s;
+    if (!s) { st = null; render(); return; }
+    if (s.state.v !== 3) { storeErr = "This session was made with an older version of the app. Start a new one."; render(); return; }
+    st = s.state; remember(st);
+    safeRender(); autoFill();
   }, (err) => { msg = "Live updates stopped (" + ((err && err.code) || "error") + "). Close and reopen the app."; render(); });
   store.watchPlayers(code, (list) => {
-    playersLoaded = true;
     players = list.filter((p) => p && typeof p.name === "string");
-    safeRender();
-    rosterChanged();
+    safeRender(); autoFill();
   }, () => {});
 })();
 

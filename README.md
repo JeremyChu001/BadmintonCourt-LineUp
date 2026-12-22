@@ -3,18 +3,25 @@
 A badminton doubles app for social groups that people add to their phone's home screen. Anyone can host a session. Players register themselves with the link or a 5-character code, check in when they reach the court, and see when and where they play next. Games are shared out evenly: everyone ends up within one game of each other, and nobody sits out two rounds in a row when that can be avoided.
 
 ## How a session works
-1. **Host** opens the app and taps **Create session**: name, date, planned start, length, courts and minutes per game. They get a code (for example `K7QPA`) and a **Share link** button.
-2. **Players** open the link (or enter the code) and type their name. Each gets their own piece: a coloured pawn with a hat and glasses. Tap it to change it.
-3. At the court, players tap **Check in**. The host can check anyone in or out, and can add people who don't have a phone.
-4. The host taps **Start play**. Round 1 goes on court straight away, and times are counted from then.
-5. During play:
-   - The host taps **Round N finished** as each round ends.
-   - Players see **You're on court now** or **Next game: Round N · Court X** with their partner and opponents.
-   - **Check out / check in** at any time. Late arrivals go into the next round that hasn't started and get a fair share of the time left.
-   - **Rest round N**: a player can ask to sit out the next round. A rest they ask for doesn't earn them catch-up games.
-   - The host can add or remove a court, change the session length, reshuffle, or swap two players in an upcoming round. Changes start from the round after the one on court.
+Courts run on their own, because real games don't all take the same time. When a game finishes, the four players who have waited longest are called to that court.
 
-**The host's phone does the scheduling.** When someone checks in, checks out or asks to rest, the host's app rebuilds the upcoming rounds and sends them to everyone. If the host's app is closed, those changes wait until it's opened again, so the host should keep it open during play. Only the phone that created a session can host it.
+1. **The host** taps **Create session**: name, date, planned start, number of courts and a rough game length. They get a code (for example `K7QPA`) and a **Share link** button.
+2. **Players** open the link or enter the code, and type their name. Each gets their own piece: a coloured pawn with a hat and glasses. Tap it to change it.
+3. At the court, players tap **Check in**. The host can check anyone in or out, and can add people who don't have a phone.
+4. The host taps **Start play**. The first games are called straight away.
+5. During play, each player's phone shows one of these:
+   - **Go to Court 2**, with partner and opponents. Tap **We've started**.
+   - **On Court 2 · 7 min**. Tap **Game finished** when it ends. The next four are called to that court at once.
+   - **Likely next: Court 1, about 19:42**. This is a guess from who is waiting and how long games have been taking.
+   - **Rest: skip my turn** takes a player out of the queue until they tap **Ready to play**. They then join the back of the queue. A player in a game can choose **Rest after this game**.
+6. Any of the four players in a game, or the host, can mark it started or finished. If it was marked finished by mistake, **Not finished? Put it back** restores it, as long as the next game on that court hasn't started.
+7. The host can add or remove a court and end the session. **Mix up groups** (on by default) stops the same four from being called together over and over. The cost is that someone occasionally plays two games in a row.
+
+**Fairness.** The queue is first-come, first-served by when each player last finished, so games even out over the evening. In simulations with random game lengths of 8–18 minutes, everyone ended within 2 games of each other. People who arrive late, or rest, play fewer games. Playing two in a row is unavoidable when there are only a few more players than court places. For example, with 10 players on 2 courts, a finishing court has only 2 people waiting to replace its 4.
+
+**No single phone runs the session.** Every phone in the session can call the next game. Changes go through a database transaction, so two people tapping at once can't overwrite each other. Play continues if the host's phone is locked.
+
+**Trust.** Anyone registered in a session can change its games. This keeps it simple for a club, but someone could deliberately mark other people's games finished.
 
 ## Setup (about 10 minutes, one time)
 
@@ -37,7 +44,7 @@ Until step 2 is done the app runs in **demo mode**, where sessions only exist on
 
 ## Limits
 - Doubles only. Players who don't make up a full four sit out, and courts beyond the number of full fours stay empty.
-- Times are estimates. "On court now" follows the rounds the host marks finished, not the clock.
+- Times are estimates based on the last few games. Each phone uses its own clock.
 - Two players can't share a name in one session. The app asks the second one to add an initial.
 - Anyone with the app can create sessions. Fine for a club; it isn't built to resist deliberate abuse.
 
@@ -46,7 +53,8 @@ No build step. Serve the folder with any static server (`npm start`) and run the
 
 | File | Purpose |
 | --- | --- |
-| `scheduler.js` | Fair rotation and pairing (pure functions, tested) |
+| `queue.js` | Court queue: who is called next, pairing, time estimates (pure functions, tested) |
+| `scheduler.js` | Earlier fixed-round scheduler (only its name helpers are used now) |
 | `pieces.js` | Player pieces: colour, hat and glasses |
 | `app.js` | Home, session, host and player screens |
 | `store.js` | Firestore with anonymous sign-in (live) or local storage (demo) |

@@ -1,7 +1,9 @@
 // Where sessions live.
-// Live mode (Firebase): sessions/{code} holds the host's schedule; sessions/{code}/players/{id} holds each
+// Live mode (Firebase): sessions/{code} holds the courts and games; sessions/{code}/players/{id} holds each
 // registered player. Every phone signs in anonymously, so nobody needs a password; the phone that creates a
-// session is its host.
+// session is its host. Game changes (started, finished, next game called) can come from any player's phone, so
+// they go through updateSession, which reads, changes and writes in one transaction: two phones pressing at the
+// same moment cannot overwrite each other.
 // Demo mode (no Firebase settings yet): this device's local storage only, so everything happens on one phone.
 import config from "./firebase-config.js";
 
@@ -56,6 +58,14 @@ function localStore() {
       const d = get("s." + code); if (!d) throw { code: "not-found" };
       put("s." + code, { hostUid: d.hostUid, json: JSON.stringify(state) });
     },
+    // fn(state) changes the state in place and returns true, or returns false to leave it alone.
+    async updateSession(code, fn) {
+      const d = get("s." + code); if (!d) throw { code: "not-found" };
+      const state = JSON.parse(d.json);
+      if (!fn(state)) return false;
+      put("s." + code, { hostUid: d.hostUid, json: JSON.stringify(state) });
+      return true;
+    },
     watchPlayers(code, cb) {
       return on("p." + code, () => { const m = get("p." + code) || {}; cb(Object.keys(m).map((id) => ({ id, ...m[id] }))); });
     },
@@ -108,6 +118,16 @@ async function firebaseStore() {
     },
     async saveSession(code, state) {
       await fs.updateDoc(sRef(code), { json: JSON.stringify(state), updatedAt: fs.serverTimestamp() });
+    },
+    async updateSession(code, fn) {
+      return fs.runTransaction(db, async (tx) => {
+        const snap = await tx.get(sRef(code));
+        if (!snap.exists()) throw { code: "not-found" };
+        const state = JSON.parse(snap.data().json);
+        if (!fn(state)) return false;
+        tx.update(sRef(code), { json: JSON.stringify(state), updatedAt: fs.serverTimestamp() });
+        return true;
+      });
     },
     watchPlayers(code, cb, onError) {
       return fs.onSnapshot(pCol(code), (snap) => cb(snap.docs.map((d) => ({ id: d.id, ...d.data() }))), (err) => onError && onError(err));
