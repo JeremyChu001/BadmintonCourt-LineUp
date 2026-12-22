@@ -1,0 +1,11 @@
+{
+  "name": "badminton-court-lineup",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Badminton doubles rota as an installable web app.",
+  "scripts": {
+    "test": "node --test",
+    "start": "npx --yes serve@14.2.4 ."
+  }
+}
