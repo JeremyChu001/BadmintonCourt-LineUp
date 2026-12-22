@@ -125,3 +125,31 @@ img,svg{max-width:100%}
 .link{background:none;border:0;padding:0;color:var(--ink);text-decoration:underline;font-weight:600}
 .status{color:var(--muted);font-size:.85rem;min-height:1.3em;margin-top:-8px}
 .w{color:var(--warn)}
+.crumb{margin:0 0 4px;font-size:.85rem}
+.crumb a{color:var(--muted)}
+.codebox{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.codebox .lbl{font-size:.72rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.code{font-family:var(--display);font-weight:700;font-size:2rem;letter-spacing:.18em;line-height:1;font-variant-numeric:tabular-nums}
+.joinrow{display:flex;gap:8px;flex-wrap:wrap}
+.joinrow input{flex:1 1 180px;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:1rem}
+.codein{text-transform:uppercase;letter-spacing:.2em;font-family:var(--display);font-weight:700;font-size:1.3rem!important}
+.plist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.prow{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.prow .hint{white-space:nowrap}
+.prow .pill{flex:none}
+.prow:last-child{border-bottom:0}
+.prow.out .pname{color:var(--muted)}
+.pname{flex:1 1 auto;min-width:0;font-weight:600;overflow-wrap:anywhere}
+.pact{display:flex;gap:6px;flex:none}
+.rlink{color:var(--ink);text-decoration:none;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.btn.sm{padding:4px 10px;font-size:.85rem}
+.big-btn{font-size:1.1rem;padding:12px 28px}
+a.btn{text-decoration:none;color:var(--ink);display:inline-block}
+.pill.soon{background:var(--warn-bg);color:var(--warn)}
+.stepper{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.stepper .btn{min-width:44px;font-size:1.2rem;padding:4px 10px}
+.stepper b{font-size:1.3rem;min-width:1.5ch;text-align:center}
+.me .big2{font-family:var(--display);font-size:1.35rem;font-weight:700;line-height:1.15}
+.pbtn{background:none;border:0;padding:0;border-radius:8px}
+.count{font-family:var(--body);font-size:.9rem;font-weight:500;color:var(--muted);letter-spacing:0;margin-left:8px}
+.host{border-color:var(--court)}

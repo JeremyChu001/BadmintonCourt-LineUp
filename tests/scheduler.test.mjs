@@ -54,3 +54,22 @@ test("the same seed always gives the same schedule", () => {
   const b = session([{ minutes: 60, courts: 2, players: names("ABCDEFGHIJ") }]);
   assert.deepEqual(a.rounds, b.rounds);
 });
+
+test("a player who asks to rest a round is left out of it and not counted as sitting out", () => {
+  const st = { gameMin: 10, seed: 7, doneThrough: -1, away: [], rounds: [], blocks: [{ minutes: 60, courts: 2, players: [] }] };
+  const all = names("ABCDEFGHIJ");
+  regenerate(st, 0, { avail: () => all, courts: () => 2, rest: (i) => (i === 2 ? ["C"] : []) });
+  const r = st.rounds[2];
+  assert.deepEqual(r.rest, ["C"]);
+  assert.ok(!r.courts.flat().includes("C") && !r.sit.includes("C"));
+  const S = statsOf(st.rounds);
+  assert.equal(S.present.C, 5);
+});
+
+test("live sessions use whoever is available and the courts for each round", () => {
+  const st = { gameMin: 10, seed: 3, doneThrough: -1, away: [], rounds: [], blocks: [{ minutes: 60, courts: 2, players: [] }] };
+  regenerate(st, 0, { avail: (i) => (i < 3 ? names("ABCDEFGH") : names("ABCDEFGHIJKL")), courts: (i) => (i < 3 ? 2 : 3) });
+  assert.equal(st.rounds[0].courts.length, 2);
+  assert.equal(st.rounds[4].courts.length, 3);
+  assert.ok(spreadFor(st, names("IJKL")) <= 1);
+});

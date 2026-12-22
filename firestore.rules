@@ -1,14 +1,32 @@
 rules_version = '2';
 // Paste this into Firebase console → Firestore Database → Rules, then Publish.
-// Anyone with the link can read the rota. Only the organiser emails listed below can change it.
-// Write each email in lower case, exactly as the account was created under Authentication → Users.
+// Every phone signs in anonymously. Anyone can read a session they have the code for.
+// Only the phone that created a session (its host) can change the schedule.
+// Each player can add, change and remove their own registration; the host can do that for anyone.
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /sessions/{sessionId} {
-      allow read: if true;
-      allow write: if request.auth != null
-        && request.auth.token.email in ['organiser@example.com'];
+    function signedIn() { return request.auth != null; }
+    function hostOf(code) { return get(/databases/$(database)/documents/sessions/$(code)).data.hostUid; }
+    function validSession(d) { return d.hostUid is string && d.json is string && d.json.size() < 500000; }
+    function validPlayer(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 30 && d.here is bool && d.look is int;
     }
+
+    match /sessions/{code} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.hostUid == request.auth.uid && validSession(request.resource.data);
+      allow update: if signedIn() && resource.data.hostUid == request.auth.uid
+        && request.resource.data.hostUid == resource.data.hostUid && validSession(request.resource.data);
+      allow delete: if signedIn() && resource.data.hostUid == request.auth.uid;
+
+      match /players/{pid} {
+        allow read: if true;
+        allow create, update: if signedIn() && (pid == request.auth.uid || hostOf(code) == request.auth.uid)
+          && validPlayer(request.resource.data);
+        allow delete: if signedIn() && (pid == request.auth.uid || hostOf(code) == request.auth.uid);
+      }
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

@@ -24,3 +24,9 @@ export function piece(n,size,looks){
   else if(k.hat===6)s+='<path d="M6.9 8.2l.8-5.2 2.5 2.7L12 2l1.8 3.7 2.5-2.7.8 5.2z" fill="#f5c400" stroke="#8a6d00" stroke-width=".6"/>';
   return s+'</svg>';
 }
+// The next look not used by anyone else, starting after `after` (or from the first look).
+export function freeLook(used, after) {
+  var start = after == null ? -1 : after, i = start;
+  do { i = (i + 1) % NLOOKS; } while (used[i] && i !== start);
+  return i;
+}

@@ -44,7 +44,10 @@ function makeRound(S,avail,courts,idx,rand){
   }
   return {courts:best,sit:sit};
 }
-export function regenerate(st,from){
+// opts.avail(i), opts.courts(i) and opts.rest(i), when given, say who is available and how many courts there are for round i
+// (used by live sessions where players check in and out); otherwise each block's player list and courts are used.
+export function regenerate(st,from,opts){
+  opts=opts||{};
   var slots=slotList(st);
   from=Math.max(from||0,st.doneThrough+1,0);
   var kept=st.rounds.slice(0,Math.min(from,slots.length));
@@ -53,8 +56,14 @@ export function regenerate(st,from){
   var away={};(st.away||[]).forEach(function(n){away[n]=1;});
   for(var i=kept.length;i<slots.length;i++){
     var b=st.blocks[slots[i].block];
-    var avail=cleanNames(b.players).filter(function(p){return !away[p];});
-    var r=makeRound(S,avail,b.courts,i,rand);r.block=slots[i].block;
+    var avail=opts.avail?cleanNames(opts.avail(i)):cleanNames(b.players).filter(function(p){return !away[p];});
+    var courts=opts.courts?opts.courts(i):b.courts;
+    // Players who asked to rest this round leave it entirely: they are not "sitting out", so they earn no catch-up games.
+    var asked=opts.rest?cleanNames(opts.rest(i)):[];
+    var resting=avail.filter(function(p){return asked.indexOf(p)>=0;});
+    avail=avail.filter(function(p){return resting.indexOf(p)<0;});
+    var r=makeRound(S,avail,courts,i,rand);r.block=slots[i].block;
+    if(resting.length)r.rest=resting.sort(cmpName);
     kept.push(r);addRound(S,r,i);
   }
   st.rounds=kept;st.doneThrough=Math.min(st.doneThrough,kept.length-1);
