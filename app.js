@@ -68,6 +68,15 @@ async function setMe(id, data) {
   try { await store.setPlayer(code, id, data); }
   catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); }
 }
+// Live log: things that aren't visible in the games themselves (check-ins, rests, court changes) are kept as a
+// short list in the session, newest last, at most LOG_MAX entries. Game calls, starts and finishes are read
+// from the games, and "joined" from each player's registration time.
+const LOG_MAX = 150;
+function pushLog(s, t, n) { (s.log = s.log || []).push({ t, n: n || "", at: now() }); if (s.log.length > LOG_MAX) s.log.splice(0, s.log.length - LOG_MAX); }
+async function note(t, n) {
+  try { await store.updateSession(code, (s) => { pushLog(s, t, n); fill(s, players, Date.now()); return true; }); } catch (e) { /* the log is a nice-to-have */ }
+}
+async function playerDo(p, data, t) { await setMe(p.id, data); if (t) note(t, p.name); }
 // When someone checks in, rests or leaves, the first phone that notices calls a game onto any free court.
 function autoFill() {
   clearTimeout(fillTimer);
@@ -98,7 +107,7 @@ function undoGame(id) {
   change((s) => {
     const g = gameById(s, id); if (!canUndo(s, g)) return false;
     s.games.forEach((x) => { if (x.court === g.court && x.status === "called") { x.status = "cancelled"; x.endedAt = now(); } });
-    g.status = "playing"; delete g.endedAt;
+    g.status = "playing"; delete g.endedAt; pushLog(s, "undo", "Court " + g.court);
   });
 }
 
@@ -309,6 +318,36 @@ function playersHtml() {
   return h + "</section>";
 }
 
+function feed() {
+  const E = [], pair = (g) => g.players[0] + " & " + g.players[1] + " v " + g.players[2] + " & " + g.players[3];
+  players.forEach((p) => { if (p.joinedAt) E.push({ at: p.joinedAt, i: "👋", n: p.name, x: p.byHost ? " was added by the host" : " joined" }); });
+  st.games.forEach((g) => {
+    if (g.status === "cancelled") return;
+    E.push({ at: g.calledAt, i: "📣", x: "Court " + g.court + " called: " + pair(g), names: g.players });
+    if (g.startedAt != null && g.startedAt !== g.calledAt) E.push({ at: g.startedAt, i: "🏸", x: "Court " + g.court + " has started", names: g.players });
+    if (g.status === "done" && g.endedAt) E.push({ at: g.endedAt, i: "🏁", x: "Court " + g.court + " has ended · " + mins(g.endedAt - (g.startedAt != null ? g.startedAt : g.calledAt)) + " min", names: g.players });
+  });
+  const L = { in: ["✅", " checked in"], out: ["🚪", " checked out"], rest: ["😴", " is resting"], ready: ["💪", " is ready to play"], left: ["👋", " left the session"], removed: ["✖️", " was removed"],
+    play: ["🎉", "Play started!"], end: ["🛑", "The session has ended"], reopen: ["🔄", "The session was reopened"] };
+  (st.log || []).forEach((e) => {
+    if (e.t === "courts") E.push({ at: e.at, i: "🔢", x: "Now playing on " + e.n + " court" + (e.n === "1" ? "" : "s") });
+    else if (e.t === "undo") E.push({ at: e.at, i: "↩️", x: e.n + " wasn’t finished after all: game put back" });
+    else if (L[e.t]) E.push(e.n ? { at: e.at, i: L[e.t][0], n: e.n, x: L[e.t][1] } : { at: e.at, i: L[e.t][0], x: L[e.t][1] });
+  });
+  // Same-moment events (a game ends and the next is called) show in the order they happened, newest on top.
+  E.forEach((e, k) => { e.k = k; });
+  return E.filter((e) => e.at).sort((a, b) => (b.at - a.at) || (b.k - a.k));
+}
+function logHtml() {
+  const E = feed(), me = myName();
+  if (!E.length) return "";
+  const row = (e) => '<li class="lg' + ((e.n && e.n === me) || (e.names && e.names.indexOf(me) >= 0) ? " mine" : "") + '"><span class="lg-t num">' + clock(e.at) + '</span><span class="lg-i" aria-hidden="true">' + e.i + "</span>"
+    + '<span class="lg-x">' + (e.n ? "<b>" + esc(e.n) + "</b>" : "") + esc(e.x) + "</span></li>";
+  let h = '<section class="sec"><h2 class="sec-h">Live log <span class="live-dot" aria-hidden="true"></span></h2><ul class="log">' + E.slice(0, 12).map(row).join("") + "</ul>";
+  if (E.length > 12) h += '<details class="more"><summary>Show earlier (' + (E.length - 12) + ")</summary><ul class=\"log\">" + E.slice(12, 200).map(row).join("") + "</ul></details>";
+  return h + "</section>";
+}
+
 function finishedHtml() {
   const done = st.games.filter((g) => g.status === "done").slice().reverse();
   if (!done.length) return "";
@@ -327,6 +366,7 @@ function sessionHtml() {
   if (live()) h += upNextHtml(fc);
   h += playersHtml();
   if (st.started) h += finishedHtml();
+  h += logHtml();
   return h;
 }
 
@@ -385,12 +425,12 @@ $app.addEventListener("click", async (e) => {
 
   const d = myDoc();
   if (d) {
-    if (a === "me-in") return setMe(d.id, { here: true, rest: false, readyAt: now() });
-    if (a === "me-out") return setMe(d.id, { here: false, rest: false });
-    if (a === "me-rest") return setMe(d.id, { rest: true });
-    if (a === "me-ready") return setMe(d.id, history(st.games).busy[d.name] ? { rest: false } : { rest: false, readyAt: now() });
+    if (a === "me-in") return playerDo(d, { here: true, rest: false, readyAt: now() }, "in");
+    if (a === "me-out") return playerDo(d, { here: false, rest: false }, "out");
+    if (a === "me-rest") return playerDo(d, { rest: true }, "rest");
+    if (a === "me-ready") return playerDo(d, history(st.games).busy[d.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
     if (a === "mylook") return setMe(d.id, { look: freeLook(usedLooks(d.id), d.look) });
-    if (a === "leave") return act(() => store.removePlayer(code, d.id));
+    if (a === "leave" && d) return act(async () => { await note("left", d.name); await store.removePlayer(code, d.id); });
   }
   if (a === "g-start") return startGame(t.dataset.id);
   if (a === "g-end") { confetti(t); return endGame(t.dataset.id); }
@@ -398,21 +438,21 @@ $app.addEventListener("click", async (e) => {
 
   if (!isHost()) return;
   const p = players.find((x) => x.id === t.dataset.id);
-  if (a === "p-in" && p) return setMe(p.id, { here: true, rest: false, readyAt: now() });
-  if (a === "p-out" && p) return setMe(p.id, { here: false, rest: false });
-  if (a === "p-rest" && p) return setMe(p.id, { rest: true });
-  if (a === "p-ready" && p) return setMe(p.id, history(st.games).busy[p.name] ? { rest: false } : { rest: false, readyAt: now() });
-  if (a === "p-remove") return act(() => store.removePlayer(code, t.dataset.id));
+  if (a === "p-in" && p) return playerDo(p, { here: true, rest: false, readyAt: now() }, "in");
+  if (a === "p-out" && p) return playerDo(p, { here: false, rest: false }, "out");
+  if (a === "p-rest" && p) return playerDo(p, { rest: true }, "rest");
+  if (a === "p-ready" && p) return playerDo(p, history(st.games).busy[p.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
+  if (a === "p-remove" && p) return act(async () => { await note("removed", p.name); await store.removePlayer(code, p.id); });
   if (a === "start") {
     if (players.filter((x) => x.here && !x.rest).length < 4) { msg = "At least 4 people need to be checked in to start."; render(); return; }
     confetti(t);
-    return change((s) => { s.started = true; s.ended = false; s.startedAt = now(); s.date = isoDate(new Date()); s.games = []; });
+    return change((s) => { s.started = true; s.ended = false; s.startedAt = now(); s.date = isoDate(new Date()); s.games = []; pushLog(s, "play"); });
   }
-  if (a === "court-inc" || a === "court-dec") { const dlt = a === "court-inc" ? 1 : -1; return change((s) => { s.courts = Math.max(1, Math.min(20, s.courts + dlt)); }); }
+  if (a === "court-inc" || a === "court-dec") { const dlt = a === "court-inc" ? 1 : -1; return change((s) => { s.courts = Math.max(1, Math.min(20, s.courts + dlt)); pushLog(s, "courts", String(s.courts)); }); }
   if (a === "end1") { confirmEnd = true; render(); return; }
   if (a === "end0") { confirmEnd = false; render(); return; }
-  if (a === "end2") { confirmEnd = false; return change((s) => { s.ended = true; s.games.forEach((g) => { if (g.status === "called") { g.status = "cancelled"; g.endedAt = now(); } else if (g.status === "playing") { g.status = "done"; g.endedAt = now(); } }); }); }
-  if (a === "reopen") return change((s) => { s.ended = false; });
+  if (a === "end2") { confirmEnd = false; return change((s) => { s.ended = true; pushLog(s, "end"); s.games.forEach((g) => { if (g.status === "called") { g.status = "cancelled"; g.endedAt = now(); } else if (g.status === "playing") { g.status = "done"; g.endedAt = now(); } }); }); }
+  if (a === "reopen") return change((s) => { s.ended = false; pushLog(s, "reopen"); });
 });
 // A little burst of colour from a button (games finished, play started). Skipped if the phone asks for less motion.
 function confetti(from) {
