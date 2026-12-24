@@ -7,10 +7,10 @@ export function ensureLooks(st){var L=st.looks||(st.looks={}),used={};Object.key
   allPlayers(st).forEach(function(p){if(L[p]==null){var i=0;while(used[i])i++;L[p]=i;used[i]=1;}});return st;}
 function lookOf(n,looks){var L=looks||{},i=L[n]!=null?L[n]:0;return {c:COLS[i%10],hat:i%7,gl:i%3,hc:COLS[(i+3)%10]};}
 export function piece(n,size,looks){
-  var k=lookOf(n,looks),c=k.c,dark=lum(c)<0.45,line=dark?"#ffffff":"#1b1b1b",out="rgba(0,0,0,.45)",hc=k.hc===c?"#1b1b1b":k.hc;
+  var k=lookOf(n,looks),c=k.c,dark=lum(c)<0.45,line=dark?"#ffffff":"#1b1b1b",out="#1d1a33",hc=k.hc===c?"#1b1b1b":k.hc;
   var s='<svg class="pc" width="'+Math.round(size*24/28)+'" height="'+size+'" viewBox="0 0 24 28" aria-hidden="true">';
-  s+='<path d="M4.5 27.5c0-6.5 3.2-9.5 7.5-9.5s7.5 3 7.5 9.5z" fill="'+c+'" stroke="'+out+'" stroke-width=".8"/>';
-  s+='<circle cx="12" cy="11.5" r="6.2" fill="'+c+'" stroke="'+out+'" stroke-width=".8"/>';
+  s+='<path d="M4.5 27.5c0-6.5 3.2-9.5 7.5-9.5s7.5 3 7.5 9.5z" fill="'+c+'" stroke="'+out+'" stroke-width="1.1"/>';
+  s+='<circle cx="12" cy="11.5" r="6.2" fill="'+c+'" stroke="'+out+'" stroke-width="1.1"/>';
   if(k.gl===0)s+='<circle cx="9.6" cy="11.6" r=".95" fill="'+line+'"/><circle cx="14.4" cy="11.6" r=".95" fill="'+line+'"/>';
   else if(k.gl===1)s+='<g fill="none" stroke="'+line+'" stroke-width="1.1"><circle cx="9.4" cy="11.6" r="2.1"/><circle cx="14.6" cy="11.6" r="2.1"/><path d="M11.5 11.4h1"/></g><circle cx="9.4" cy="11.6" r=".7" fill="'+line+'"/><circle cx="14.6" cy="11.6" r=".7" fill="'+line+'"/>';
   else s+='<g fill="#111"><rect x="6.9" y="10.2" width="4.5" height="3" rx="1.2"/><rect x="12.6" y="10.2" width="4.5" height="3" rx="1.2"/></g><path d="M11.4 11h1.2" stroke="#111" stroke-width="1"/>';

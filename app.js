@@ -393,7 +393,7 @@ $app.addEventListener("click", async (e) => {
     if (a === "leave") return act(() => store.removePlayer(code, d.id));
   }
   if (a === "g-start") return startGame(t.dataset.id);
-  if (a === "g-end") return endGame(t.dataset.id);
+  if (a === "g-end") { confetti(t); return endGame(t.dataset.id); }
   if (a === "g-undo") return undoGame(t.dataset.id);
 
   if (!isHost()) return;
@@ -405,6 +405,7 @@ $app.addEventListener("click", async (e) => {
   if (a === "p-remove") return act(() => store.removePlayer(code, t.dataset.id));
   if (a === "start") {
     if (players.filter((x) => x.here && !x.rest).length < 4) { msg = "At least 4 people need to be checked in to start."; render(); return; }
+    confetti(t);
     return change((s) => { s.started = true; s.ended = false; s.startedAt = now(); s.date = isoDate(new Date()); s.games = []; });
   }
   if (a === "court-inc" || a === "court-dec") { const dlt = a === "court-inc" ? 1 : -1; return change((s) => { s.courts = Math.max(1, Math.min(20, s.courts + dlt)); }); }
@@ -413,6 +414,24 @@ $app.addEventListener("click", async (e) => {
   if (a === "end2") { confirmEnd = false; return change((s) => { s.ended = true; s.games.forEach((g) => { if (g.status === "called") { g.status = "cancelled"; g.endedAt = now(); } else if (g.status === "playing") { g.status = "done"; g.endedAt = now(); } }); }); }
   if (a === "reopen") return change((s) => { s.ended = false; });
 });
+// A little burst of colour from a button (games finished, play started). Skipped if the phone asks for less motion.
+function confetti(from) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const r = from.getBoundingClientRect(), box = document.createElement("div"), cols = ["#ffd23f", "#ff6b6b", "#4cc9f0", "#9b5de5", "#1f9d55", "#ffffff"];
+  box.className = "confetti";
+  for (let i = 0; i < 36; i++) {
+    const p = document.createElement("i");
+    p.style.left = (r.left + r.width / 2 + (Math.random() - 0.5) * r.width) + "px";
+    p.style.top = (r.top + (Math.random() - 0.5) * 20) + "px";
+    p.style.background = cols[i % cols.length];
+    p.style.setProperty("--dx", ((Math.random() - 0.5) * 260) + "px");
+    p.style.setProperty("--rot", (Math.random() * 720 - 360) + "deg");
+    p.style.animationDelay = (Math.random() * 0.15) + "s";
+    box.appendChild(p);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 1800);
+}
 async function act(fn) { try { await fn(); } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); } }
 
 $app.addEventListener("submit", async (e) => {
