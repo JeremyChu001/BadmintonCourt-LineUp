@@ -2,7 +2,7 @@ import { cmpName } from "./scheduler.js";
 import { piece, pieceOf, freeLook, COLS, HATS, EYES, decodeLook, encodeLook } from "./pieces.js";
 import { createStore } from "./store.js";
 import { awards, awardsText } from "./awards.js";
-import { fill, history, waiting, forecast as lookAhead, typicalMinutes, isActive, courtList, planState } from "./queue.js";
+import { fill, history, waiting, skipsLeft, forecast as lookAhead, typicalMinutes, isActive, courtList, planState } from "./queue.js";
 
 // ---------- helpers ----------
 const $app = document.getElementById("app");
@@ -100,6 +100,8 @@ function pushLog(s, t, n) { (s.log = s.log || []).push({ t, n: n || "", at: now(
 async function note(t, n) {
   try { await store.updateSession(code, (s) => { pushLog(s, t, n); fill(s, players, Date.now()); return true; }); } catch (e) { /* the log is a nice-to-have */ }
 }
+// One more game to sit out (up to 3); the first one starts counting now.
+function skipOne(p) { const n = skipsLeft(st, p); return { skip: Math.min(3, n + 1), skipAt: n ? p.skipAt : now() }; }
 async function playerDo(p, data, t) { await setMe(p.id, data); if (t) note(t, p.name); }
 // When someone checks in, rests or leaves, or a new booked hour begins, the first phone that notices calls a game
 // onto any free court.
@@ -418,18 +420,22 @@ function youHtml(fc) {
     const fresh = now() - g.calledAt < 3 * 60000;
     card = big(fresh ? "Go to now" : "On court", "Court " + g.court, fresh ? "" : "Called " + ago(g.calledAt) + " ago", "hot") + matchupHtml(g.players, d.name, true)
       + (picking === g.id ? pickerHtml(g, d.name) : '<div class="row"><button class="btn primary big-btn" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>') + "</section>";
-    buttons.push(d.rest ? '<button class="btn" data-act="me-ready">Keep playing after this</button>' : '<button class="btn ghost" data-act="me-rest">Rest after this game</button>');
-    if (d.rest) buttons.unshift('<span class="hint">You’ll rest after this game.</span>');
+    const sk = skipsLeft(st, d);
+    if (d.rest) buttons.push('<span class="hint">You’ll rest after this game.</span><button class="btn" data-act="me-ready">Keep playing after this</button>');
+    else if (sk) buttons.push('<span class="hint">After this game you’ll sit out ' + (sk === 1 ? "one game" : sk + " games") + ": four places lower in the queue" + (sk === 1 ? "" : " per game") + '.</span><button class="btn" data-act="me-skip0">Don’t skip</button>');
+    else buttons.push('<button class="btn ghost" data-act="me-skip">Sit out a game after this</button>');
   } else if (d.rest) {
     card = big("Resting", "Having a breather", "You won’t be called. Tap Ready when you want to play again; you’ll join the back of the queue.", "calm")
       + '<div class="row"><button class="btn primary big-btn" data-act="me-ready">Ready to play</button></div></section>';
     buttons.push('<button class="btn ghost" data-act="me-out">Check out</button>');
   } else {
-    const q = waiting(st, players), qi = q.findIndex((x) => x.name === d.name), f = fc.find((x) => x.players.indexOf(d.name) >= 0);
-    const pos = qi >= 0 ? "You’re " + ordinal(qi + 1) + " in the queue." : "";
+    const q = waiting(st, players), qi = q.findIndex((x) => x.name === d.name), f = fc.find((x) => x.players.indexOf(d.name) >= 0), sk = skipsLeft(st, d);
+    const pos = (qi >= 0 ? "You’re " + ordinal(qi + 1) + " in the queue." : "") + (sk ? " (Skipping " + (sk === 1 ? "a game" : sk + " games") + ".)" : "");
     if (f) card = big("Get ready for", "Court " + f.court, "About " + clock(f.at) + ". " + pos + " This is a guess until you’re called.", "soon") + matchupHtml(f.players, d.name, false) + "</section>";
     else card = big("In the queue", qi >= 0 ? ordinal(qi + 1) + " in line" : "Waiting", "You’ll be called when a court comes free and there are four of you.", "soon") + "</section>";
-    buttons.push('<button class="btn" data-act="me-rest">Rest: skip my turn</button>', '<button class="btn ghost" data-act="me-out">Check out</button>');
+    if (sk) buttons.push('<button class="btn" data-act="me-skip0">Stop skipping</button>');
+    if (sk < 3) buttons.push('<button class="btn" data-act="me-skip">' + (sk ? "Skip another game" : "Skip a game") + "</button>");
+    buttons.push('<button class="btn ghost" data-act="me-out">Check out</button>');
   }
   if (st.started) card = myResultsHtml(d.name) + card;
   const R = record()[d.name];
@@ -481,7 +487,7 @@ function hostHtml() {
     }
     h += '<label class="check"><input type="checkbox" id="mix"' + (st.mix !== false ? " checked" : "") + "> Mix up groups</label>"
       + '<p class="hint">Stops the same four from being called together again and again, which happens when everyone finishes at the same pace. It sometimes means someone plays two games in a row.</p>'
-      + '<p class="hint">You can finish any game, set or correct results (Log tab, Finished games), check people in or out, and put them on a rest.</p>'
+      + '<p class="hint">You can finish any game, set or correct results (Log tab, Finished games), check people in or out, and make them skip a game.</p>'
       + '<div class="row">' + (confirmEnd ? '<button class="btn danger" data-act="end2">Yes, end the session</button><button class="btn" data-act="end0">Cancel</button>' : '<button class="btn danger" data-act="end1">End session</button>') + "</div>";
   } else h += '<p>The session has ended. Players can still see the results.</p><div class="row"><button class="btn" data-act="reopen">Reopen session</button></div>';
   return h + "</section>";
@@ -538,14 +544,15 @@ function playersHtml() {
     h += '<ul class="plist">';
     list.forEach((p) => {
       const mine = store && p.id === store.uid, g = H.busy[p.name], L = levelOf(p.level);
-      const pill = !p.here ? '<span class="pill">Not here</span>' : p.rest ? '<span class="pill soon">Resting</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" : '<span class="pill on">Here</span>';
+      const pill = !p.here ? '<span class="pill">Not here</span>' : p.rest ? '<span class="pill soon">Resting</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" + (skipsLeft(st, p) ? '<span class="pill soon">Skips next</span>' : "") : skipsLeft(st, p) ? '<span class="pill soon">Skipping</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" : '<span class="pill on">Here</span>';
       h += '<li class="prow' + (p.here ? "" : " out") + '">' + pc(p.name, 30) + '<span class="pname">' + esc(p.name) + (L ? ' <span class="lvl-e" title="' + L.t + '">' + L.e + "</span>" : "") + (mine ? ' <span class="hint">(you)</span>' : "") + "</span>"
         + (st.started ? '<span class="hint num">' + (H.done[p.name] || 0) + " played" + (RR[p.name] ? " · " + RR[p.name].w + "W " + RR[p.name].l + "L" : "") + "</span>" : "") + pill;
       if (host && !st.ended) {
         h += '<span class="pact">';
         if (!p.here) h += '<button class="btn sm" data-act="p-in" data-id="' + esc(p.id) + '">Check in</button>';
         else {
-          if (st.started) h += '<button class="btn sm" data-act="' + (p.rest ? "p-ready" : "p-rest") + '" data-id="' + esc(p.id) + '">' + (p.rest ? "Ready" : "Rest") + "</button>";
+          if (st.started) h += p.rest ? '<button class="btn sm" data-act="p-ready" data-id="' + esc(p.id) + '">Ready</button>'
+            : skipsLeft(st, p) ? '<button class="btn sm" data-act="p-skip0" data-id="' + esc(p.id) + '">Unskip</button>' : '<button class="btn sm" data-act="p-skip" data-id="' + esc(p.id) + '">Skip</button>';
           h += '<button class="btn sm ghost" data-act="p-out" data-id="' + esc(p.id) + '">Out</button>';
         }
         if (!H.games[p.name] && !mine) h += '<button class="btn sm ghost" data-act="p-remove" data-id="' + esc(p.id) + '" aria-label="Remove ' + esc(p.name) + '">✕</button>';
@@ -580,7 +587,7 @@ function feed() {
       E.push(k < st.plan.length ? { at, i: "🕐", x: addMin(st.start, 60 * k) + ": now on " + courtsStr(st.plan[k].courts) } : { at, i: "⏰", x: "Booked time is over" });
     }
   }
-  const L = { in: ["✅", " checked in"], out: ["🚪", " checked out"], rest: ["😴", " is resting"], ready: ["💪", " is ready to play"], left: ["👋", " left the session"], removed: ["✖️", " was removed"],
+  const L = { in: ["✅", " checked in"], out: ["🚪", " checked out"], rest: ["😴", " is resting"], skip: ["⏭️", " is sitting out a game"], unskip: ["💪", " isn’t skipping after all"], ready: ["💪", " is ready to play"], left: ["👋", " left the session"], removed: ["✖️", " was removed"],
     back: ["🔁", " is back on a new phone"], play: ["🎉", "Play started!"], end: ["🛑", "The session has ended"], reopen: ["🔄", "The session was reopened"] };
   (st.log || []).forEach((e) => {
     if (e.t === "courts") E.push({ at: e.at, i: "🔢", x: /^\d+$/.test(e.n) ? "Now playing on " + e.n + " court" + (e.n === "1" ? "" : "s") : "Courts now: " + e.n });
@@ -758,9 +765,10 @@ $app.addEventListener("click", async (e) => {
   }
   const d = myDoc();
   if (d) {
-    if (a === "me-in") return playerDo(d, { here: true, rest: false, readyAt: now() }, "in");
-    if (a === "me-out") return playerDo(d, { here: false, rest: false }, "out");
-    if (a === "me-rest") return playerDo(d, { rest: true }, "rest");
+    if (a === "me-in") return playerDo(d, { here: true, rest: false, skip: 0, readyAt: now() }, "in");
+    if (a === "me-out") return playerDo(d, { here: false, rest: false, skip: 0 }, "out");
+    if (a === "me-skip") return playerDo(d, skipOne(d), "skip");
+    if (a === "me-skip0") return playerDo(d, { skip: 0 }, "unskip");
     if (a === "me-ready") return playerDo(d, history(st.games).busy[d.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
     if (a === "myedit") { startEditor({ name: d.name, look: typeof d.look === "number" ? d.look : null, level: d.level }); editing = true; render(); return; }
     if (a === "leave1") { confirmLeave = true; render(); return; }
@@ -777,9 +785,10 @@ $app.addEventListener("click", async (e) => {
 
   if (!isHost()) return;
   const p = players.find((x) => x.id === t.dataset.id);
-  if (a === "p-in" && p) return playerDo(p, { here: true, rest: false, readyAt: now() }, "in");
-  if (a === "p-out" && p) return playerDo(p, { here: false, rest: false }, "out");
-  if (a === "p-rest" && p) return playerDo(p, { rest: true }, "rest");
+  if (a === "p-in" && p) return playerDo(p, { here: true, rest: false, skip: 0, readyAt: now() }, "in");
+  if (a === "p-out" && p) return playerDo(p, { here: false, rest: false, skip: 0 }, "out");
+  if (a === "p-skip" && p) return playerDo(p, skipOne(p), "skip");
+  if (a === "p-skip0" && p) return playerDo(p, { skip: 0 }, "unskip");
   if (a === "p-ready" && p) return playerDo(p, history(st.games).busy[p.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
   if (a === "p-remove" && p) return act(async () => { await note("removed", p.name); await store.removePlayer(code, p.id); });
   // Session court plan

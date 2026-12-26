@@ -131,3 +131,20 @@ test("in the morning, an evening booking hasn't started yet; a booking past midn
   assert.deepEqual(courtList(late, at(0, 15)), [6]);
   assert.deepEqual(courtList(late, at(1, 5)), []);
 });
+
+test("skipping a game puts you four places lower, and lasts until you're next called", async () => {
+  const { waiting, applySkips, skipsLeft } = await import("../queue.js");
+  const st = { seed: 1, games: [], started: true };
+  const names = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  const ps = names.map((n, i) => ({ name: n, here: true, readyAt: 1000 + i }));
+  ps[0].skip = 1; ps[0].skipAt = 5000;
+  assert.deepEqual(waiting(st, ps).map((p) => p.name), ["B", "C", "D", "E", "A", "F", "G", "H"]);
+  ps[0].skip = 2;
+  assert.deepEqual(waiting(st, ps).map((p) => p.name), ["B", "C", "D", "E", "F", "G", "H", "A"]);
+  // Fewer than four behind: back of the queue.
+  assert.deepEqual(applySkips([{ name: "X", since: 1, skip: 1 }, { name: "Y", since: 2 }]).map((p) => p.name), ["Y", "X"]);
+  // Called again after asking: the skip is used up.
+  ps[0].skip = 1;
+  st.games = [{ id: "g1", court: 1, players: ["A", "B", "C", "D"], status: "done", calledAt: 6000, endedAt: 7000 }];
+  assert.equal(skipsLeft(st, ps[0]), 0);
+});

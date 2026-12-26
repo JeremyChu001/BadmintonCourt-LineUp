@@ -51,13 +51,29 @@ export function history(games) {
 
 // Players who could be put in a game now, longest-waiting first.
 // "Waiting since" is when they last finished a game, or when they checked in or came back from a rest, whichever is later.
+// Skipping a game: p.skip (1-3) games to sit out, asked for at p.skipAt. It lasts until the player is next called.
+export function skipsLeft(st, p) {
+  if (!p.skip || !p.skipAt) return 0;
+  return st.games.some((g) => g.calledAt > p.skipAt && g.players.indexOf(p.name) >= 0) ? 0 : Math.min(3, p.skip);
+}
+// Someone skipping goes 4 places lower per game skipped: behind the next four people to join the queue after them.
+// Until four more have joined, they wait at the back (and are still called if a court would otherwise stay empty).
+export function applySkips(pool) {
+  const out = pool.map((p) => ({ ...p, base: p.base != null ? p.base : p.since }));
+  out.forEach((p) => {
+    p.since = p.base;
+    if (!p.skip) return;
+    const later = out.filter((o) => o !== p && o.base > p.base).map((o) => o.base).sort((a, b) => a - b), i = 4 * p.skip - 1;
+    p.since = (i < later.length ? later[i] : later.length ? later[later.length - 1] : p.base) + 0.5;
+  });
+  return out.sort((a, b) => (a.since - b.since) || (a.games - b.games) || (a.tie - b.tie));
+}
 export function waiting(st, players, H) {
   H = H || history(st.games);
   const n = st.games.length;
-  return players
+  return applySkips(players
     .filter((p) => p.here && !p.rest && !H.busy[p.name])
-    .map((p) => ({ name: p.name, since: Math.max(H.lastEnd[p.name] || 0, p.readyAt || 0), games: H.games[p.name] || 0, tie: hash(p.name + "|" + st.seed + "|" + n) }))
-    .sort((a, b) => (a.since - b.since) || (a.games - b.games) || (a.tie - b.tie));
+    .map((p) => ({ name: p.name, since: Math.max(H.lastEnd[p.name] || 0, p.readyAt || 0), games: H.games[p.name] || 0, tie: hash(p.name + "|" + st.seed + "|" + n), skip: skipsLeft(st, p) })));
 }
 
 function splitCost(H, q) {
@@ -89,7 +105,7 @@ export function formGame(pool, H, mix) {
   if (pool.length < 4) return null;
   const cutoff = pool[3].since + GRACE_MS;
   const due = pool.filter((p, i) => i < 4 || p.since <= cutoff).slice(0, MAX_CANDIDATES);
-  const early = mix ? pool.filter((p) => due.indexOf(p) < 0).sort((a, b) => (a.games - b.games) || (a.since - b.since)).slice(0, 4) : [];
+  const early = mix ? pool.filter((p) => due.indexOf(p) < 0 && !p.skip).sort((a, b) => (a.games - b.games) || (a.since - b.since)).slice(0, 4) : [];
   const cand = due.concat(early);
   let best = null, bestScore = Infinity;
   const n = cand.length;
@@ -175,7 +191,8 @@ export function fill(st, players, now) {
 export function forecast(st, players, now, k) {
   if (!st.started || st.ended) return [];
   const len = typicalMinutes(st) * 60000, H = history(st.games);
-  const able = {}; players.forEach((p) => { if (p.here && !p.rest) able[p.name] = 1; });
+  const able = {}, skip = {};
+  players.forEach((p) => { if (p.here && !p.rest) able[p.name] = 1; skip[p.name] = skipsLeft(st, p); });
   let pool = waiting(st, players, H).map((p) => ({ ...p }));
   const courts = [], ends = [], open = courtList(st, now);
   for (const c of open) {
@@ -184,11 +201,11 @@ export function forecast(st, players, now, k) {
     const start = g.startedAt != null ? g.startedAt : (g.calledAt || now) + 60000;
     const at = Math.max(now + 60000, start + len);
     courts.push({ court: c, at, idle: 0 });
-    ends.push({ at, players: g.players });
+    ends.push({ at, players: g.players, real: 1 });
   }
   // Games on courts that have been closed still finish and release their players.
   st.games.filter((g) => isActive(g) && open.indexOf(g.court) < 0).forEach((g) => {
-    ends.push({ at: Math.max(now + 60000, (g.startedAt != null ? g.startedAt : g.calledAt || now) + len), players: g.players });
+    ends.push({ at: Math.max(now + 60000, (g.startedAt != null ? g.startedAt : g.calledAt || now) + len), players: g.players, real: 1 });
   });
   const out = [], sim = { games: {}, partner: H.partner, opp: H.opp, together: H.together };
   let guard = 0;
@@ -198,9 +215,9 @@ export function forecast(st, players, now, k) {
     ends.sort((a, b) => a.at - b.at);
     while (ends.length && ends[0].at <= slot.at) {
       const e = ends.shift();
-      e.players.forEach((n, i) => { if (able[n]) pool.push({ name: n, since: e.at + i, games: (H.games[n] || 0) + (sim.games[n] || 0), tie: i }); });
+      e.players.forEach((n, i) => { if (able[n]) pool.push({ name: n, since: e.at + i, games: (H.games[n] || 0) + (sim.games[n] || 0), tie: i, skip: e.real ? skip[n] : 0 }); });
     }
-    pool.sort((a, b) => (a.since - b.since) || (a.games - b.games) || (a.tie - b.tie));
+    pool = applySkips(pool);
     const g = formGame(pool, sim, st.mix !== false);
     if (!g) {
       if (!ends.length) break;

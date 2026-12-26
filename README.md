@@ -14,7 +14,7 @@ Courts run on their own, because real games don't all take the same time. When a
    - Each player's **My game** tab shows just their next court, partner and opponents. The Courts, Players, Log (and Host) tabs hold the rest.
    - When a game ends, one player taps **Game finished** and picks **We won**, **They won** or **Just finished**. Nobody needs to tap anything when a game starts, so not everyone needs their phone on court.
    - A result is **confirmed** once someone from the other team taps **That's right**. **That's wrong** marks it disputed, and the host can set the winner from Log → Finished games. Wins and losses show on each player's card and in the player list; disputed results don't count.
-   - **Rest: skip my turn** takes a player out of the queue until they tap **Ready to play**.
+   - **Skip a game** moves a player four places lower in the queue (behind the next four people to join it), with no need to come back and tap anything. Tap again to skip up to 3 games. While playing, **Sit out a game after this** does the same once the game ends. The host can do it for anyone from the Players tab. For a longer break, check out.
    - Courts change on the hour to match the booking. A game still going when its court's booking ends can finish, but nobody new is called there. After the last booked hour, no new games are called. The host can **+ Add another hour** or change courts at any time.
    - **Not finished? Put it back** undoes a mistaken "Game finished", as long as the next game on that court hasn't started.
    - The **Live log** at the bottom shows who joined, checked in or rested, and each court starting and ending.
