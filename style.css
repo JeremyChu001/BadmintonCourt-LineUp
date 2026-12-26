@@ -185,8 +185,9 @@ details.sec .plist{margin-top:2px}
 @keyframes bob{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-4px) rotate(-3deg)}}
 @keyframes nudge{0%,88%,100%{transform:rotate(0)}91%{transform:rotate(-1deg)}94%{transform:rotate(1deg)}97%{transform:rotate(-.5deg)}}
 @keyframes pop{0%{transform:scale(.96);opacity:0}100%{transform:scale(1);opacity:1}}
-.round,.un,.me,.card{animation:pop .25s ease-out both}
-.me.hot{animation:pop .25s ease-out both,nudge 2.4s ease-in-out .3s infinite}
+/* Cards pop in only when a screen first opens (#app gets .enter briefly), not on every live update. */
+.enter .round,.enter .un,.enter .me,.enter .card,.enter .tile{animation:pop .25s ease-out both}
+.me.hot{animation:nudge 2.4s ease-in-out .3s infinite}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:50;overflow:hidden}
 .confetti i{position:absolute;top:-20px;width:10px;height:14px;border-radius:3px;border:1.5px solid #1d1a33;animation:fall 1.4s cubic-bezier(.25,.6,.5,1) forwards}
 @keyframes fall{to{transform:translate(var(--dx),110vh) rotate(var(--rot));opacity:.9}}
@@ -200,7 +201,7 @@ details.sec .plist{margin-top:2px}
 
 /* Live log */
 .log{list-style:none;margin:0;padding:6px;display:flex;flex-direction:column;background:var(--surface);border:var(--bw) solid var(--edge);border-radius:var(--r);box-shadow:var(--lift) var(--lift) 0 var(--shadow)}
-.lg{display:grid;grid-template-columns:3.2em 1.6em 1fr;gap:6px;align-items:baseline;padding:6px 8px;border-radius:10px;animation:pop .25s ease-out both}
+.lg{display:grid;grid-template-columns:3.2em 1.6em 1fr;gap:6px;align-items:baseline;padding:6px 8px;border-radius:10px}
 .lg:nth-child(even){background:color-mix(in srgb,var(--bg) 70%,transparent)}
 .lg.mine{background:color-mix(in srgb,var(--sun) 45%,transparent)}
 .lg-t{color:var(--muted);font-size:.85rem;font-weight:800}
@@ -211,3 +212,55 @@ details.sec .plist{margin-top:2px}
 .more>summary{cursor:pointer;font-weight:800;color:var(--muted);padding:8px 4px}
 .more .log{margin-top:6px}
 @media (prefers-reduced-motion:reduce){.live-dot{animation:none}}
+
+/* ---------- landing ---------- */
+.hero h1{font-size:2.7rem}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:420px){.tiles{grid-template-columns:1fr}}
+.tile{display:flex;flex-direction:column;gap:4px;padding:18px 16px 20px;border:var(--bw) solid var(--edge);border-radius:22px;box-shadow:5px 5px 0 var(--shadow);text-decoration:none;color:#1d1a33;transition:transform .08s ease,box-shadow .08s ease}
+.tile:active{transform:translate(4px,4px);box-shadow:1px 1px 0 var(--shadow)}
+.tile b{font-family:var(--display);font-size:1.7rem;line-height:1.05}
+.tile span:last-child{font-weight:700;opacity:.8}
+.tile-i{font-size:2.4rem;line-height:1;margin-bottom:6px}
+.t-join{background:var(--sun);transform:rotate(-1deg)}
+.t-host{background:var(--sky);transform:rotate(1deg)}
+.mecard{flex-direction:row;align-items:center;gap:14px;text-decoration:none;color:var(--ink)}
+.mecard-t{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
+.mecard-t b{font-family:var(--display);font-size:1.3rem}
+.card h3,.host h3{font-size:1.2rem;margin-top:4px}
+
+/* ---------- character maker ---------- */
+.ed{display:flex;flex-direction:column;gap:14px}
+.ed-prev{display:flex;align-items:center;gap:14px}
+.ed-stage{width:120px;height:120px;border-radius:50%;border:var(--bw) solid var(--edge);display:grid;place-items:center;box-shadow:4px 4px 0 var(--shadow);
+  background:radial-gradient(circle at 50% 85%,rgba(0,0,0,.12) 0 22%,transparent 23%),var(--ice)}
+.ed-stage .pc{animation:bob 2.2s ease-in-out infinite;transform-origin:50% 100%}
+.ed-row{display:flex;flex-direction:column;gap:6px}
+.ed-l{font-size:.8rem;font-weight:900;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.sws{display:flex;flex-wrap:wrap;gap:8px}
+.sw{width:36px;height:36px;border-radius:50%;border:var(--bw) solid var(--edge);padding:0;box-shadow:2px 2px 0 var(--shadow)}
+.sw.on{outline:3px solid var(--edge);outline-offset:3px;transform:scale(1.08)}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.opt{flex:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 8px 4px;min-width:66px;border:2px solid var(--edge);border-radius:14px;background:var(--surface);font-size:.72rem;font-weight:800}
+.opt.on{background:var(--sun);color:var(--sun-ink);box-shadow:2px 2px 0 var(--shadow)}
+.lvls{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.lvl{display:flex;align-items:center;gap:8px;padding:8px 10px;border:2px solid var(--edge);border-radius:14px;background:var(--surface);font-weight:800;text-align:left}
+.lvl.on{background:var(--grape);color:#fff;box-shadow:2px 2px 0 var(--shadow)}
+.lvl-e{font-size:1.3rem;line-height:1}
+.prow .lvl-e{font-size:1rem}
+.lvl-tag{display:inline-block;font-size:.82rem;font-weight:800;color:var(--muted)}
+.me.hot .lvl-tag{color:var(--sun-ink)}
+
+/* ---------- court plan ---------- */
+.plan{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.blk{align-self:stretch;border:2px solid var(--edge);border-radius:16px;padding:10px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
+.blk.now{background:var(--mint)}
+.blk.past{opacity:.6}
+.blk-h{display:flex;align-items:center;gap:8px}
+.blk-h b{font-family:var(--display);font-size:1.25rem}
+.blk-h .btn{margin-left:auto}
+.cgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.cn{aspect-ratio:1/1;max-height:48px;border:2px solid var(--edge);border-radius:10px;background:var(--surface);font-family:var(--display);font-weight:700;font-size:1.05rem;padding:0}
+.cn.on{background:var(--court);color:#fff;box-shadow:2px 2px 0 var(--shadow);transform:translate(-1px,-1px)}
+.presets{display:flex;flex-wrap:wrap;gap:10px}
+.preset{display:inline-flex;align-items:center;gap:4px}

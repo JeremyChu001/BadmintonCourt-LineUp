@@ -1,13 +1,20 @@
 // Player pieces: a coloured pawn with a hat and glasses, one distinct look per player.
 import {allPlayers} from "./scheduler.js";
-var COLS=["#e5484d","#2f6fed","#f5c400","#8e4ec6","#f76b15","#4cc3ff","#e93d82","#f4f4f4","#1f2a44","#8d5a3b"];
+export var COLS=["#e5484d","#2f6fed","#f5c400","#8e4ec6","#f76b15","#4cc3ff","#e93d82","#f4f4f4","#1f2a44","#8d5a3b"];
 export const NLOOKS=210;
 function lum(hex){var n=parseInt(hex.slice(1),16);return (0.299*(n>>16)+0.587*((n>>8)&255)+0.114*(n&255))/255;}
 export function ensureLooks(st){var L=st.looks||(st.looks={}),used={};Object.keys(L).forEach(function(k){used[L[k]]=1;});
   allPlayers(st).forEach(function(p){if(L[p]==null){var i=0;while(used[i])i++;L[p]=i;used[i]=1;}});return st;}
-function lookOf(n,looks){var L=looks||{},i=L[n]!=null?L[n]:0;return {c:COLS[i%10],hat:i%7,gl:i%3,hc:COLS[(i+3)%10]};}
+// A look is stored as one number. Below 1000: an automatic look (colour, hat and glasses cycle together).
+// 1000 and up: a look someone made themselves, any colour, hat, hat colour and eyes.
+export var HATS=["No hat","Cap","Beanie","Top hat","Sweatband","Bucket hat","Crown"];
+export var EYES=["Dots","Round glasses","Sunglasses"];
+export function decodeLook(i){i=+i||0;if(i>=1000){var v=i-1000;return {c:v%10,hat:Math.floor(v/10)%7,gl:Math.floor(v/70)%3,hc:Math.floor(v/210)%10,own:true};}
+  return {c:i%10,hat:i%7,gl:i%3,hc:(i+3)%10,own:false};}
+export function encodeLook(k){return 1000+(k.c%10)+10*(k.hat%7)+70*(k.gl%3)+210*(k.hc%10);}
+function lookOf(n,looks){var L=looks||{},k=decodeLook(L[n]!=null?L[n]:0);return {c:COLS[k.c],hat:k.hat,gl:k.gl,hc:COLS[k.hc],own:k.own};}
 export function piece(n,size,looks){
-  var k=lookOf(n,looks),c=k.c,dark=lum(c)<0.45,line=dark?"#ffffff":"#1b1b1b",out="#1d1a33",hc=k.hc===c?"#1b1b1b":k.hc;
+  var k=lookOf(n,looks),c=k.c,dark=lum(c)<0.45,line=dark?"#ffffff":"#1b1b1b",out="#1d1a33",hc=(k.hc===c&&!k.own)?"#1b1b1b":k.hc;
   var s='<svg class="pc" width="'+Math.round(size*24/28)+'" height="'+size+'" viewBox="0 0 24 28" aria-hidden="true">';
   s+='<path d="M4.5 27.5c0-6.5 3.2-9.5 7.5-9.5s7.5 3 7.5 9.5z" fill="'+c+'" stroke="'+out+'" stroke-width="1.1"/>';
   s+='<circle cx="12" cy="11.5" r="6.2" fill="'+c+'" stroke="'+out+'" stroke-width="1.1"/>';
@@ -30,3 +37,6 @@ export function freeLook(used, after) {
   do { i = (i + 1) % NLOOKS; } while (used[i] && i !== start);
   return i;
 }
+
+// A piece drawn straight from a look number (for the character maker).
+export function pieceOf(look,size){return piece("\u0000",size,{"\u0000":look});}

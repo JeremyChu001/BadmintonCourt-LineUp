@@ -8,6 +8,27 @@ const GRACE_MS = 3 * 60 * 1000; // someone who finished up to 3 minutes later ma
 const MAX_CANDIDATES = 8;
 
 export const isActive = (g) => g.status === "called" || g.status === "playing";
+
+// Court bookings. A session can have a plan of one-hour blocks starting at st.start ("19:00"), each with the court
+// numbers booked for that hour: st.plan = [{courts: [3, 4]}, {courts: [3, 4, 7]}]. Older sessions just have a
+// number of courts (st.courts), numbered 1 upwards.
+const hm = (t) => { const p = String(t || "19:00").split(":"); return (+p[0]) * 60 + (+p[1] || 0); };
+// Which hour of the plan we're in: {k, over, startMin}. Before the first hour counts as the first hour.
+export function planState(st, now) {
+  if (!st.plan || !st.plan.length) return null;
+  const d = new Date(now), s = hm(st.start);
+  let m = d.getHours() * 60 + d.getMinutes();
+  // Only a booking that runs past midnight continues into the early morning; otherwise early morning is before it.
+  if (s + 60 * st.plan.length > 24 * 60 && m < s - 12 * 60) m += 24 * 60;
+  const k = m < s ? 0 : Math.floor((m - s) / 60);
+  return { k: Math.min(k, st.plan.length - 1), over: k >= st.plan.length, startMin: s };
+}
+// The court numbers in use right now. Empty once the booked hours are over.
+export function courtList(st, now) {
+  const P = planState(st, now);
+  if (P) return P.over ? [] : st.plan[P.k].courts.slice().sort((a, b) => a - b);
+  return Array.from({ length: st.courts || 0 }, (_, i) => i + 1);
+}
 export function pk(a, b) { return a < b ? a + "\u0001" + b : b + "\u0001" + a; }
 function inc(m, k) { m[k] = (m[k] || 0) + 1; }
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
@@ -109,7 +130,7 @@ export function typicalMinutes(st) {
 export function estimate(st, games, now) {
   const len = typicalMinutes(st) * 60000;
   const free = [];
-  for (let c = 1; c <= st.courts; c++) {
+  for (const c of courtList(st, now)) {
     const g = st.games.find((x) => isActive(x) && x.court === c);
     if (!g) free.push({ court: c, at: now });
     else { const start = g.startedAt || g.calledAt || now; free.push({ court: c, at: Math.max(now + 60000, start + len + (g.startedAt ? 0 : 60000)) }); }
@@ -137,7 +158,7 @@ export function fill(st, players, now) {
     gone.forEach((n, i) => { g.players[g.players.indexOf(n)] = pool[i].name; });
     changed = true;
   });
-  for (let c = 1; c <= st.courts; c++) {
+  for (const c of courtList(st, now)) {
     if (st.games.some((g) => isActive(g) && g.court === c)) continue;
     const H = history(st.games);
     const g = formGame(waiting(st, players, H), H, st.mix !== false);
@@ -156,8 +177,8 @@ export function forecast(st, players, now, k) {
   const len = typicalMinutes(st) * 60000, H = history(st.games);
   const able = {}; players.forEach((p) => { if (p.here && !p.rest) able[p.name] = 1; });
   let pool = waiting(st, players, H).map((p) => ({ ...p }));
-  const courts = [], ends = [];
-  for (let c = 1; c <= st.courts; c++) {
+  const courts = [], ends = [], open = courtList(st, now);
+  for (const c of open) {
     const g = st.games.find((x) => isActive(x) && x.court === c);
     if (!g) { courts.push({ court: c, at: now, idle: 1 }); continue; }
     const start = g.startedAt != null ? g.startedAt : (g.calledAt || now) + 60000;
@@ -166,7 +187,7 @@ export function forecast(st, players, now, k) {
     ends.push({ at, players: g.players });
   }
   // Games on courts that have been closed still finish and release their players.
-  st.games.filter((g) => isActive(g) && g.court > st.courts).forEach((g) => {
+  st.games.filter((g) => isActive(g) && open.indexOf(g.court) < 0).forEach((g) => {
     ends.push({ at: Math.max(now + 60000, (g.startedAt != null ? g.startedAt : g.calledAt || now) + len), players: g.players });
   });
   const out = [], sim = { games: {}, partner: H.partner, opp: H.opp, together: H.together };

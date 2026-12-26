@@ -1,13 +1,14 @@
 import { cmpName } from "./scheduler.js";
-import { piece, freeLook } from "./pieces.js";
+import { piece, pieceOf, freeLook, COLS, HATS, EYES, decodeLook, encodeLook } from "./pieces.js";
 import { createStore } from "./store.js";
-import { fill, history, waiting, forecast as lookAhead, typicalMinutes, isActive } from "./queue.js";
+import { fill, history, waiting, forecast as lookAhead, typicalMinutes, isActive, courtList, planState } from "./queue.js";
 
 // ---------- helpers ----------
 const $app = document.getElementById("app");
 const clone = (o) => JSON.parse(JSON.stringify(o));
 function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
 function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function lsJson(k, d) { try { const v = JSON.parse(lsGet(k) || "null"); return v == null ? d : v; } catch (e) { return d; } }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 const rand32 = () => (Math.random() * 4294967295) >>> 0;
 const pad = (n) => String(n).padStart(2, "0");
@@ -15,22 +16,32 @@ const isoDate = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad
 const clock = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
 const mins = (ms) => Math.max(0, Math.floor(ms / 60000));
 const ago = (ms) => { const m = mins(Date.now() - ms); return m < 1 ? "just now" : m + " min"; };
+const addMin = (t, m) => { const p = String(t || "19:00").split(":"); let v = ((+p[0]) * 60 + (+p[1] || 0) + m) % 1440; return pad(Math.floor(v / 60)) + ":" + pad(v % 60); };
+const listStr = (a) => a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " & " + a[a.length - 1];
+const courtsStr = (a) => (a.length === 1 ? "Court " : "Courts ") + listStr(a);
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const cleanCode = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
 function newCode() { let s = ""; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; }
 const cleanName = (s) => String(s || "").replace(/\s+/g, " ").trim().slice(0, 30);
 function dateStr(d) { const p = String(d || "").split("-"); if (p.length !== 3) return ""; const dt = new Date(+p[0], +p[1] - 1, +p[2]); if (isNaN(dt)) return ""; return dt.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }); }
+const COURT_MAX = 18, HOURS_MAX = 6;
+const LEVELS = [{ e: "🪶", t: "Light smasher" }, { e: "🏸", t: "Medium smasher" }, { e: "💥", t: "Heavy smasher" }];
+const levelOf = (v) => (v === 0 || v === 1 || v === 2 ? LEVELS[v] : null);
+const levelTag = (v) => { const L = levelOf(v); return L ? '<span class="lvl-tag" title="' + L.t + '">' + L.e + " " + L.t + "</span>" : ""; };
 
 // ---------- state ----------
 let code = cleanCode(new URLSearchParams(location.search).get("s"));
+let view = location.hash.slice(1);
 let store = null, storeErr = "", slow = false;
 let sess = null, st = null, sessLoaded = false, players = [];
-let msg = "", copyText = null, confirmEnd = false, formErr = {}, busy = false, pending = 0, deferredRender = false, fillTimer = null;
+let msg = "", copyText = null, confirmEnd = false, confirmLeave = false, formErr = {}, busy = false, deferredRender = false, fillTimer = null;
+let ed = null, editing = false, claimFor = null, hf = null, presetNaming = false;
 let installEvt = null, hideInstall = lsGet("lineup.noinstall") === "1";
-let LOOKS = {};
+let LOOKS = {}, lastKey = null, enterTimer = null;
 const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
 const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
+const now = () => Date.now();
 const demo = () => store && store.mode === "demo";
 const isHost = () => !!(sess && store && sess.hostUid === store.uid);
 const myDoc = () => (store ? players.find((p) => p.id === store.uid) : null);
@@ -39,35 +50,46 @@ const pc = (n, s) => piece(n, s, LOOKS);
 const shareUrl = () => location.origin + location.pathname + "?s=" + code;
 const live = () => !!(st && st.started && !st.ended);
 
-function recent() { try { return JSON.parse(lsGet("lineup.recent") || "[]"); } catch (e) { return []; } }
+function recent() { return lsJson("lineup.recent", []); }
 function remember(s) {
   const list = recent().filter((r) => r.code !== code);
   list.unshift({ code, title: s.title, date: s.date });
   lsSet("lineup.recent", JSON.stringify(list.slice(0, 8)));
 }
 
-function newState(f) {
-  return { v: 3, title: f.title || "Badminton", date: f.date, start: f.start || "19:00", estMin: +f.estMin || 12,
-    courts: Math.max(1, Math.min(20, Math.round(+f.courts) || 2)), seed: rand32(), mix: true,
-    started: false, ended: false, startedAt: null, games: [] };
+// Your profile lives on this phone: name, character and level, ready for the next session you join.
+function randomLook() { return { c: Math.floor(Math.random() * 10), hat: Math.floor(Math.random() * 7), gl: Math.floor(Math.random() * 3), hc: Math.floor(Math.random() * 10) }; }
+function profile() { return lsJson("lineup.profile", null); }
+function saveProfile(p) { lsSet("lineup.profile", JSON.stringify({ name: p.name, look: p.look, level: p.level })); }
+function startEditor(from) {
+  const p = from || profile() || {};
+  ed = { name: p.name || "", look: p.look != null ? (typeof p.look === "number" ? decodeLook(p.look) : p.look) : randomLook(), level: p.level == null ? null : p.level };
+  delete ed.look.own;
 }
+
+// ---------- session state ----------
+function newState(f) {
+  const plan = f.plan.map((b) => ({ courts: b.courts.slice().sort((a, b) => a - b) }));
+  return { v: 3, title: f.title || "Badminton", date: f.date, start: f.start || "19:00", estMin: +f.estMin || 12, plan, courts: plan[0].courts.length,
+    seed: rand32(), mix: true, started: false, ended: false, startedAt: null, games: [] };
+}
+const courtsNow = () => courtList(st, now());
 
 // ---------- writing changes ----------
 // Every game change is a transaction on the session: read the latest, apply the change, call the next game onto
 // any free court, write. Any phone in the session can do this, so the host's phone isn't needed for play to go on.
 async function change(fn, okMsg) {
-  pending++;
   try {
     await store.updateSession(code, (s) => { const r = fn(s); const f = fill(s, players, Date.now()); return r !== false || f; });
     if (okMsg) msg = okMsg;
   } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; }
-  pending--;
   render();
 }
 async function setMe(id, data) {
   try { await store.setPlayer(code, id, data); }
   catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); }
 }
+async function act(fn) { try { await fn(); } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); } }
 // Live log: things that aren't visible in the games themselves (check-ins, rests, court changes) are kept as a
 // short list in the session, newest last, at most LOG_MAX entries. Game calls, starts and finishes are read
 // from the games, and "joined" from each player's registration time.
@@ -77,7 +99,8 @@ async function note(t, n) {
   try { await store.updateSession(code, (s) => { pushLog(s, t, n); fill(s, players, Date.now()); return true; }); } catch (e) { /* the log is a nice-to-have */ }
 }
 async function playerDo(p, data, t) { await setMe(p.id, data); if (t) note(t, p.name); }
-// When someone checks in, rests or leaves, the first phone that notices calls a game onto any free court.
+// When someone checks in, rests or leaves, or a new booked hour begins, the first phone that notices calls a game
+// onto any free court.
 function autoFill() {
   clearTimeout(fillTimer);
   if (!live() || !store) return;
@@ -87,7 +110,6 @@ function autoFill() {
   }, 300 + Math.random() * 900);
 }
 
-const now = () => Date.now();
 const gameById = (s, id) => s.games.find((g) => g.id === id);
 function startGame(id) { change((s) => { const g = gameById(s, id); if (!g || g.status !== "called") return false; g.status = "playing"; g.startedAt = now(); }); }
 function endGame(id) {
@@ -121,6 +143,7 @@ function field(label, ctrl) { return '<label class="field"><span>' + label + "</
 function sel(id, attrs, opts, val, lab) { return '<select id="' + id + '" ' + attrs + ">" + opts.map((o) => '<option value="' + o + '"' + (o == val ? " selected" : "") + ">" + (lab ? lab(o) : o) + "</option>").join("") + "</select>"; }
 const errHtml = (k) => (formErr[k] ? '<p class="w">' + esc(formErr[k]) + "</p>" : "");
 const minOpts = [6, 8, 10, 12, 15, 18, 20, 25];
+const back = (href) => '<p class="crumb"><a href="' + href + '">Back</a></p>';
 
 function installHtml() {
   if (standalone || hideInstall) return "";
@@ -136,19 +159,67 @@ function noticesHtml() {
   return h;
 }
 
+// ---------- character maker ----------
+// ctx: "home" (your profile on this phone), "join" (registering in a session) or "edit" (changing it in a session).
+function editorHtml(ctx) {
+  const k = ed.look, L = encodeLook(k), withLook = (ch) => encodeLook(Object.assign({}, k, ch));
+  const sw = (act, i, on) => '<button type="button" class="sw' + (on ? " on" : "") + '" data-act="' + act + '" data-v="' + i + '" style="background:' + COLS[i] + '" aria-pressed="' + on + '" aria-label="Colour ' + (i + 1) + '"></button>';
+  const opt = (act, i, on, look, label) => '<button type="button" class="opt' + (on ? " on" : "") + '" data-act="' + act + '" data-v="' + i + '" aria-pressed="' + on + '">' + pieceOf(look, 38) + "<span>" + label + "</span></button>";
+  let h = '<div class="ed"><div class="ed-prev"><div class="ed-stage">' + pieceOf(L, 92) + '</div><button type="button" class="btn sm" data-act="ed-rand">🎲 Surprise me</button></div>';
+  if (ctx !== "edit") h += field("Your name", '<input id="ed-name" maxlength="30" autocomplete="nickname" placeholder="The name people know you by" value="' + esc(ed.name) + '">');
+  h += '<div class="ed-row"><span class="ed-l">Colour</span><div class="sws">' + COLS.map((c, i) => sw("ed-c", i, k.c === i)).join("") + "</div></div>";
+  h += '<div class="ed-row"><span class="ed-l">Hat</span><div class="opts">' + HATS.map((t, i) => opt("ed-hat", i, k.hat === i, withLook({ hat: i }), t)).join("") + "</div></div>";
+  if (k.hat !== 0 && k.hat !== 6) h += '<div class="ed-row"><span class="ed-l">Hat colour</span><div class="sws">' + COLS.map((c, i) => sw("ed-hc", i, k.hc === i)).join("") + "</div></div>";
+  h += '<div class="ed-row"><span class="ed-l">Eyes</span><div class="opts">' + EYES.map((t, i) => opt("ed-gl", i, k.gl === i, withLook({ gl: i }), t)).join("") + "</div></div>";
+  h += '<div class="ed-row"><span class="ed-l">Smash level</span><div class="lvls">' + LEVELS.map((l, i) => '<button type="button" class="lvl' + (ed.level === i ? " on" : "") + '" data-act="ed-lv" data-v="' + i + '" aria-pressed="' + (ed.level === i) + '"><span class="lvl-e">' + l.e + "</span>" + l.t + "</button>").join("")
+    + '<button type="button" class="lvl' + (ed.level == null ? " on" : "") + '" data-act="ed-lv" data-v="-1" aria-pressed="' + (ed.level == null) + '"><span class="lvl-e">🤐</span>Not saying</button></div></div>';
+  if (ctx !== "home" && players.some((p) => p.look === L && (!store || p.id !== store.uid))) h += '<p class="hint">Someone in this session already looks like this. That’s allowed, but a different look is easier to spot.</p>';
+  return h + "</div>";
+}
+
+// ---------- court plan (hour blocks with booked court numbers) ----------
+// pre: "hp" for the host form, "sp" for a session. lockInfo, in a running session: {k, over} so past hours are locked.
+function planHtml(pre, plan, start, lockInfo) {
+  let h = '<div class="plan">';
+  plan.forEach((b, k) => {
+    const locked = lockInfo && (lockInfo.over || k < lockInfo.k), isNow = lockInfo && !lockInfo.over && k === lockInfo.k;
+    h += '<div class="blk' + (isNow ? " now" : "") + (locked ? " past" : "") + '"><div class="blk-h"><b class="num">' + addMin(start, 60 * k) + "–" + addMin(start, 60 * (k + 1)) + "</b>"
+      + (isNow ? '<span class="pill on">Now</span>' : "") + (locked ? '<span class="pill">Done</span>' : "")
+      + (plan.length > 1 && !locked && !isNow ? '<button type="button" class="btn sm ghost" data-act="' + pre + '-delblk" data-b="' + k + '" aria-label="Remove this hour">✕</button>' : "") + "</div>";
+    if (!locked) {
+      h += '<div class="cgrid">';
+      for (let n = 1; n <= COURT_MAX; n++) { const on = b.courts.indexOf(n) >= 0; h += '<button type="button" class="cn' + (on ? " on" : "") + '" data-act="' + pre + '-court" data-b="' + k + '" data-n="' + n + '" aria-pressed="' + on + '" aria-label="Court ' + n + '">' + n + "</button>"; }
+      h += "</div>";
+    }
+    h += '<p class="hint">' + (b.courts.length ? courtsStr(b.courts.slice().sort((x, y) => x - y)) : '<span class="w">Tap the courts booked for this hour</span>') + "</p></div>";
+  });
+  if (plan.length < HOURS_MAX) h += '<button type="button" class="btn" data-act="' + pre + '-addblk">+ Add another hour</button>';
+  return h + "</div>";
+}
+function toggleCourt(plan, k, n) { const c = plan[k].courts, i = c.indexOf(n); if (i >= 0) c.splice(i, 1); else c.push(n); c.sort((a, b) => a - b); }
+function addHour(plan) { if (plan.length < HOURS_MAX) plan.push({ courts: plan.length ? plan[plan.length - 1].courts.slice() : [] }); }
+
+// Presets live on the host's phone.
+function presets() { return lsJson("lineup.presets", []); }
+function savePreset(name, f) {
+  const list = presets().filter((p) => p.name.toLowerCase() !== name.toLowerCase());
+  list.unshift({ name, title: f.title, start: f.start, estMin: f.estMin, plan: clone(f.plan) });
+  lsSet("lineup.presets", JSON.stringify(list.slice(0, 12)));
+}
+function presetSaveHtml(pre, defName) {
+  if (presetNaming) return '<div class="joinrow"><input id="' + pre + '-pname" maxlength="30" placeholder="Preset name" value="' + esc(defName) + '"><button type="button" class="btn primary" data-act="' + pre + '-psave">Save preset</button><button type="button" class="btn ghost" data-act="pname0">Cancel</button></div>';
+  return '<div class="row"><button type="button" class="btn" data-act="pname1">💾 Save as preset</button></div>';
+}
+
 // ---------- home ----------
-function homeHtml() {
-  let h = '<header class="top"><div><h1>Badminton Line-Up</h1><p class="meta">Fair doubles for social badminton: who plays on which court, and when.</p></div></header>';
+function landingHtml() {
+  let h = '<header class="top hero"><div><h1>Badminton Line-Up</h1><p class="meta">Fair doubles for social badminton: who plays on which court, and when.</p></div></header>';
   h += noticesHtml() + installHtml();
-  h += '<form class="card" id="f-join"><h2>Join a session</h2><p class="hint">Enter the code the host gave you, or open the link they shared.</p>'
-    + '<div class="joinrow"><input id="j-code" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="CODE" aria-label="Session code"><button class="btn primary" type="submit">Join</button></div>' + errHtml("join") + "</form>";
-  h += '<form class="card" id="f-host"><h2>Host a session</h2><p class="hint">You get a code and a link to share. Players register their names, check in when they arrive, and mark their own games started and finished.</p><div class="fields">'
-    + field("Name", '<input id="h-title" value="Badminton" maxlength="40">')
-    + field("Date", '<input id="h-date" type="date" value="' + isoDate(new Date()) + '">')
-    + field("Planned start", '<input id="h-start" type="time" value="19:00">')
-    + field("Courts", '<input id="h-courts" type="number" inputmode="numeric" min="1" max="20" value="2">')
-    + field("Rough minutes per game", sel("h-est", "", minOpts, 12))
-    + "</div>" + errHtml("host") + '<div class="row"><button class="btn primary" type="submit"' + (busy ? " disabled" : "") + ">" + (busy ? "Creating…" : "Create session") + "</button></div></form>";
+  h += '<nav class="tiles"><a class="tile t-join" href="#join"><span class="tile-i" aria-hidden="true">🙋</span><b>Join a session</b><span>Got a code or a link from the host?</span></a>'
+    + '<a class="tile t-host" href="#host"><span class="tile-i" aria-hidden="true">📋</span><b>Host a session</b><span>Pick your courts, share a code, start play</span></a></nav>';
+  const p = profile();
+  h += '<a class="card mecard" href="#me">' + (p ? pieceOf(encodeLook(p.look), 54) : pieceOf(encodeLook({ c: 2, hat: 1, gl: 1, hc: 0 }), 54))
+    + '<span class="mecard-t"><b>' + (p ? esc(p.name || "Your character") : "Make your character") + "</b>" + (p ? levelTag(p.level) : '<span class="hint">Choose a colour, hat and eyes</span>') + '</span><span class="btn sm">' + (p ? "Edit" : "Start") + "</span></a>";
   const r = recent();
   if (r.length) {
     h += '<section class="card"><h2>Recent sessions</h2><ul class="plist">';
@@ -157,35 +228,76 @@ function homeHtml() {
   }
   return h;
 }
+function joinViewHtml() {
+  return back("#") + '<header class="top"><div><h1>Join a session</h1></div></header>' + noticesHtml()
+    + '<form class="card" id="f-join"><p class="hint">Enter the code the host gave you, or just open the link they shared.</p>'
+    + '<div class="joinrow"><input id="j-code" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="CODE" aria-label="Session code"><button class="btn primary" type="submit">Join</button></div>' + errHtml("join") + "</form>";
+}
+function profileViewHtml() {
+  if (!ed) startEditor();
+  return back("#") + '<header class="top"><div><h1>Your character</h1><p class="meta">Saved on this phone, ready for every session you join.</p></div></header>' + noticesHtml()
+    + '<form class="card" id="f-prof">' + editorHtml("home") + errHtml("prof") + '<div class="row"><button class="btn primary" type="submit">Save</button></div></form>';
+}
+function initHostForm() {
+  const last = lsJson("lineup.lasthost", null);
+  hf = last ? Object.assign({}, last, { date: isoDate(new Date()) }) : { title: "Badminton", date: isoDate(new Date()), start: "19:00", estMin: 12, plan: [{ courts: [] }] };
+}
+function hostViewHtml() {
+  if (!hf) initHostForm();
+  let h = back("#") + '<header class="top"><div><h1>Host a session</h1><p class="meta">You get a code and a link to share. Players register, check in at the court, and mark their games started and finished.</p></div></header>' + noticesHtml();
+  const ps = presets();
+  if (ps.length) {
+    h += '<section class="card"><h2>Presets</h2><div class="presets">' + ps.map((p, i) => '<span class="preset"><button type="button" class="btn" data-act="hp-load" data-i="' + i + '">' + esc(p.name) + '</button><button type="button" class="btn sm ghost" data-act="hp-pdel" data-i="' + i + '" aria-label="Delete preset ' + esc(p.name) + '">✕</button></span>').join("") + "</div>"
+      + '<p class="hint">Tap one to fill in the form below. Presets are saved on this phone.</p></section>';
+  }
+  h += '<form class="card" id="f-host"><div class="fields">'
+    + field("Session name", '<input id="h-title" data-hf="title" value="' + esc(hf.title) + '" maxlength="40">')
+    + field("Date", '<input id="h-date" type="date" data-hf="date" value="' + esc(hf.date) + '">')
+    + field("First hour starts", '<input id="h-start" type="time" data-hf="start" value="' + esc(hf.start) + '">')
+    + field("Rough minutes per game", sel("h-est", 'data-hf="estMin"', minOpts, hf.estMin))
+    + "</div><h3>Booked courts</h3><p class=\"hint\">Tap the court numbers you’ve booked for each hour. The app switches courts on the hour.</p>"
+    + planHtml("hp", hf.plan, hf.start, null) + presetSaveHtml("hp", hf.title)
+    + errHtml("host") + '<div class="row"><button class="btn primary big-btn" type="submit"' + (busy ? " disabled" : "") + ">" + (busy ? "Creating…" : "Create session") + "</button></div></form>";
+  return h;
+}
 
 // ---------- session ----------
 function headerHtml() {
-  const H = history(st.games), played = st.games.filter((g) => g.status === "done").length;
+  const played = st.games.filter((g) => g.status === "done").length, P = planState(st, now()), cn = courtsNow();
   let meta = esc(dateStr(st.date));
-  if (!st.started) meta += (meta ? " · " : "") + "Planned start " + esc(st.start) + " · " + st.courts + " court" + (st.courts === 1 ? "" : "s");
-  else meta += (meta ? " · " : "") + "Started " + clock(st.startedAt) + " · " + st.courts + " court" + (st.courts === 1 ? "" : "s") + " · " + played + " game" + (played === 1 ? "" : "s") + " played" + (played ? " · about " + typicalMinutes(st) + " min each" : "");
-  if (st.ended) meta += " · Finished";
+  const add = (s) => { meta += (meta ? " · " : "") + s; };
+  if (P) add(esc(st.start) + "–" + addMin(st.start, 60 * st.plan.length));
+  else if (!st.started) add("Planned start " + esc(st.start));
+  if (st.started) add("Started " + clock(st.startedAt));
+  if (cn.length) add(courtsStr(cn)); else if (P && P.over) add("Booking finished");
+  if (st.started) add(played + " game" + (played === 1 ? "" : "s") + " played" + (played ? " · about " + typicalMinutes(st) + " min each" : ""));
+  if (st.ended) add("Finished");
   return '<header class="top"><div><p class="crumb"><a href="./">Badminton Line-Up</a></p><h1>' + esc(st.title || "Badminton") + (isHost() ? '<span class="badge">Host</span>' : "") + "</h1>"
     + '<p class="meta">' + meta + "</p></div>"
     + '<div class="codebox"><span class="lbl">Code</span><span class="code">' + esc(code) + '</span><div class="row"><button class="btn" data-act="share">Share link</button>' + (st.started ? '<button class="btn" data-act="copy">Copy as text</button>' : "") + "</div></div></header>";
 }
 
-function forecast() {
-  if (!live()) return [];
-  return lookAhead(st, players, now(), Math.max(2, st.courts * 2));
-}
+function forecast() { return live() ? lookAhead(st, players, now(), Math.max(2, courtsNow().length * 2)) : []; }
 
 function youHtml(fc) {
   const d = myDoc();
   if (!d) {
     if (st.ended) return "";
-    return '<form class="card me" id="f-name"><h2>Join this session</h2><p class="hint">Use the name people know you by. It appears on the courts.</p>'
-      + '<div class="joinrow"><input id="n-name" maxlength="30" autocomplete="nickname" placeholder="Your name" aria-label="Your name"><button class="btn primary" type="submit">Join</button></div>' + errHtml("name") + "</form>";
+    if (claimFor) {
+      return '<section class="card me"><h2>Is that you?</h2><div class="me-card">' + pc(claimFor.name, 56) + "<p><b>" + esc(claimFor.name) + "</b> is already in this session. If that’s you on a new phone or browser, carry on as them: same games, same character.</p></div>"
+        + '<div class="row"><button class="btn primary" data-act="claim1">Yes, that’s me</button><button class="btn ghost" data-act="claim0">No, I’ll use another name</button></div></section>';
+    }
+    if (!ed) startEditor();
+    return '<form class="card me" id="f-name"><h2>Join this session</h2><p class="hint">Your name and character appear on the courts. They’re remembered on this phone for next time.</p>' + editorHtml("join")
+      + errHtml("name") + '<div class="row"><button class="btn primary big-btn" type="submit">Join session</button></div></form>';
+  }
+  if (editing) {
+    return '<form class="card me" id="f-edit"><h2>Your character</h2>' + editorHtml("edit") + '<div class="row"><button class="btn primary" type="submit">Save</button><button type="button" class="btn ghost" data-act="ed-cancel">Cancel</button></div></form>';
   }
   const H = history(st.games), g = H.busy[d.name];
   const status = !d.here ? "Not checked in" : d.rest ? "Resting" : g ? (g.status === "playing" ? "Playing" : "Called") : "Checked in";
-  let h = '<section class="me' + (g && live() ? " hot" : "") + '"><div class="me-card"><button class="pbtn" data-act="mylook" title="Change your piece">' + pc(d.name, 56) + '</button><div class="next">'
-    + '<span class="big">' + esc(d.name) + ' <span class="pill' + (d.here && !d.rest ? " on" : "") + '">' + status + "</span></span>";
+  let h = '<section class="me' + (g && live() ? " hot" : "") + '"><div class="me-card"><button class="pbtn" data-act="myedit" title="Change your character">' + pc(d.name, 56) + '</button><div class="next">'
+    + '<span class="big">' + esc(d.name) + ' <span class="pill' + (d.here && !d.rest ? " on" : "") + '">' + status + "</span></span>" + levelTag(d.level);
   const buttons = [];
   if (st.ended) h += '<span class="sub">This session has finished. You played ' + (H.done[d.name] || 0) + " games.</span>";
   else if (!d.here) {
@@ -217,30 +329,37 @@ function youHtml(fc) {
   if (st.started) h += '<span class="sub num">' + (H.done[d.name] || 0) + " games played</span>";
   h += "</div></div>";
   if (buttons.length) h += '<div class="row">' + buttons.join("") + "</div>";
-  if (!st.started && !st.ended) h += '<div class="row"><button class="btn ghost" data-act="leave">Leave session</button></div>';
-  return h + '<p class="hint">Tap your piece to change its colour, hat or glasses.</p></section>';
+  if (!st.started && !st.ended) h += '<div class="row">' + (confirmLeave ? '<button class="btn danger" data-act="leave2">Yes, leave this session</button><button class="btn" data-act="leave0">Stay</button>' : '<button class="btn ghost" data-act="leave1">Leave session</button>') + "</div>";
+  return h + '<p class="hint">Tap your character to change its look or your smash level.</p></section>';
 }
 function ordinal(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
 function hostHtml() {
-  const here = players.filter((p) => p.here && !p.rest).length;
+  const here = players.filter((p) => p.here && !p.rest).length, P = planState(st, now());
   let h = '<section class="card host"><h2>You’re hosting</h2>';
   if (!st.started) {
     h += '<div class="fields">'
-      + field("Name", '<input id="s-title" data-f="title" maxlength="40" value="' + esc(st.title) + '">')
+      + field("Session name", '<input id="s-title" data-f="title" maxlength="40" value="' + esc(st.title) + '">')
       + field("Date", '<input id="s-date" type="date" data-f="date" value="' + esc(st.date) + '">')
-      + field("Planned start", '<input id="s-start" type="time" data-f="start" value="' + esc(st.start) + '">')
-      + field("Courts", '<input id="s-courts" type="number" inputmode="numeric" min="1" max="20" data-f="courts" value="' + st.courts + '">')
+      + field(st.plan ? "First hour starts" : "Planned start", '<input id="s-start" type="time" data-f="start" value="' + esc(st.start) + '">')
+      + (st.plan ? "" : field("Courts", '<input id="s-courts" type="number" inputmode="numeric" min="1" max="20" data-f="courts" value="' + st.courts + '">'))
       + field("Rough minutes per game", sel("s-est", 'data-f="estMin"', minOpts, st.estMin))
       + "</div>";
-    const used = Math.min(st.courts, Math.floor(here / 4));
+    if (st.plan) h += "<h3>Booked courts</h3>" + planHtml("sp", st.plan, st.start, null) + presetSaveHtml("sp", st.title);
+    const n = courtsNow().length, used = Math.min(n, Math.floor(here / 4));
     h += "<p>" + here + " ready to play, " + players.length + " registered. " + (here >= 4 ? used * 4 + " go on " + used + " court" + (used === 1 ? "" : "s") + " straight away" + (here - used * 4 ? "; " + (here - used * 4) + " start in the queue." : ".") : "At least 4 people need to be checked in to start.") + "</p>";
     h += '<div class="row"><button class="btn primary big-btn" data-act="start"' + (here < 4 ? " disabled" : "") + ">Start play</button></div>"
       + '<p class="hint">After that the app runs itself: players tap “Game finished”, and the four who have waited longest are called to that court.</p>';
   } else if (!st.ended) {
-    h += '<div class="stepper"><span>Courts</span><button class="btn" data-act="court-dec" aria-label="One fewer court"' + (st.courts <= 1 ? " disabled" : "") + '>−</button><b class="num">' + st.courts + '</b><button class="btn" data-act="court-inc" aria-label="One more court">+</button></div>'
-      + '<p class="hint">Removing a court lets the game on it finish; nobody new is called there.</p>'
-      + '<label class="check"><input type="checkbox" id="mix"' + (st.mix !== false ? " checked" : "") + "> Mix up groups</label>"
+    if (st.plan) {
+      if (P && P.over) h += '<div class="note">Your booked hours ended at ' + addMin(st.start, 60 * st.plan.length) + ". No new games are being called. Add an hour if you’re still playing.</div>";
+      h += "<h3>Booked courts</h3>" + planHtml("sp", st.plan, st.start, P)
+        + '<p class="hint">Changes apply straight away. When an hour ends, games on courts you no longer have can finish, but nobody new is called there.</p>';
+    } else {
+      h += '<div class="stepper"><span>Courts</span><button class="btn" data-act="court-dec" aria-label="One fewer court"' + (st.courts <= 1 ? " disabled" : "") + '>−</button><b class="num">' + st.courts + '</b><button class="btn" data-act="court-inc" aria-label="One more court">+</button></div>'
+        + '<p class="hint">Removing a court lets the game on it finish; nobody new is called there.</p>';
+    }
+    h += '<label class="check"><input type="checkbox" id="mix"' + (st.mix !== false ? " checked" : "") + "> Mix up groups</label>"
       + '<p class="hint">Stops the same four from being called together again and again, which happens when everyone finishes at the same pace. It sometimes means someone plays two games in a row.</p>'
       + '<p class="hint">You can mark any game started or finished, check people in or out, and put them on a rest.</p>'
       + '<div class="row">' + (confirmEnd ? '<button class="btn danger" data-act="end2">Yes, end the session</button><button class="btn" data-act="end0">Cancel</button>' : '<button class="btn danger" data-act="end1">End session</button>') + "</div>";
@@ -249,19 +368,22 @@ function hostHtml() {
 }
 
 function courtsHtml() {
-  const me = myName(), host = isHost();
-  let h = '<section class="sec"><h2 class="sec-h">Courts</h2><div class="courts-live">';
-  const maxCourt = Math.max(st.courts, ...st.games.filter(isActive).map((g) => g.court));
-  for (let c = 1; c <= maxCourt; c++) {
-    const g = st.games.find((x) => isActive(x) && x.court === c);
+  const me = myName(), host = isHost(), open = courtsNow(), P = planState(st, now());
+  const all = open.concat(st.games.filter((g) => isActive(g) && open.indexOf(g.court) < 0).map((g) => g.court)).filter((c, i, a) => a.indexOf(c) === i).sort((a, b) => a - b);
+  let h = '<section class="sec"><h2 class="sec-h">Courts</h2>';
+  if (P && P.over) h += '<p class="hint">The booked time is over, so no new games are being called.</p>';
+  h += '<div class="courts-live">';
+  all.forEach((c) => {
+    const g = st.games.find((x) => isActive(x) && x.court === c), closed = open.indexOf(c) < 0;
     const lastDone = st.games.filter((x) => x.court === c && x.status === "done").pop();
     const mine = g && me && g.players.indexOf(me) >= 0, can = g && (host || mine);
     h += '<article class="round' + (mine ? " next" : "") + '"><div class="round-h"><span class="rn">Court ' + c + "</span>";
-    if (!g) h += '<span class="pill">' + (c > st.courts ? "Closed" : "Free") + "</span></div>"
-      + '<p class="hint">' + (c > st.courts ? "Not in use any more." : "Waiting for four players to be free.") + "</p>";
+    if (!g) h += '<span class="pill">Free</span></div><p class="hint">Waiting for four players to be free.</p>';
     else {
       h += g.status === "playing" ? '<span class="pill on">Playing · ' + ago(g.startedAt) + "</span>" : '<span class="pill soon">Called ' + (ago(g.calledAt) === "just now" ? "just now" : ago(g.calledAt) + " ago") + "</span>";
+      if (closed) h += '<span class="pill">Booking ended</span>';
       h += "</div>" + '<div class="court">' + courtBody(g.players) + "</div>";
+      if (closed) h += '<p class="hint">This court’s booked time is over. Finish up; nobody new is called here.</p>';
       if (can) h += '<div class="row">' + (g.status === "called" ? '<button class="btn" data-act="g-start" data-id="' + g.id + '">Started</button>' : "")
         + '<button class="btn primary" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>';
     }
@@ -269,7 +391,7 @@ function courtsHtml() {
       h += '<p class="hint">Last game here finished ' + ago(lastDone.endedAt) + ' ago. <button class="link" data-act="g-undo" data-id="' + lastDone.id + '">Not finished? Put it back</button></p>';
     }
     h += "</article>";
-  }
+  });
   return h + "</div></section>";
 }
 
@@ -296,9 +418,9 @@ function playersHtml() {
   else {
     h += '<ul class="plist">';
     list.forEach((p) => {
-      const mine = store && p.id === store.uid, g = H.busy[p.name];
+      const mine = store && p.id === store.uid, g = H.busy[p.name], L = levelOf(p.level);
       const pill = !p.here ? '<span class="pill">Not here</span>' : p.rest ? '<span class="pill soon">Resting</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" : '<span class="pill on">Here</span>';
-      h += '<li class="prow' + (p.here ? "" : " out") + '">' + pc(p.name, 30) + '<span class="pname">' + esc(p.name) + (mine ? ' <span class="hint">(you)</span>' : "") + "</span>"
+      h += '<li class="prow' + (p.here ? "" : " out") + '">' + pc(p.name, 30) + '<span class="pname">' + esc(p.name) + (L ? ' <span class="lvl-e" title="' + L.t + '">' + L.e + "</span>" : "") + (mine ? ' <span class="hint">(you)</span>' : "") + "</span>"
         + (st.started ? '<span class="hint num">' + (H.done[p.name] || 0) + " played</span>" : "") + pill;
       if (host && !st.ended) {
         h += '<span class="pact">';
@@ -313,6 +435,7 @@ function playersHtml() {
       h += "</li>";
     });
     h += "</ul>";
+    if (list.some((p) => levelOf(p.level))) h += '<p class="hint">' + LEVELS.map((l) => l.e + " " + l.t).join(" · ") + "</p>";
   }
   if (host && !st.ended) h += '<form class="joinrow" id="f-add"><input id="a-name" maxlength="30" placeholder="Add someone without a phone" aria-label="Player name"><button class="btn" type="submit">Add and check in</button></form>' + errHtml("add");
   return h + "</section>";
@@ -320,17 +443,28 @@ function playersHtml() {
 
 function feed() {
   const E = [], pair = (g) => g.players[0] + " & " + g.players[1] + " v " + g.players[2] + " & " + g.players[3];
-  players.forEach((p) => { if (p.joinedAt) E.push({ at: p.joinedAt, i: "👋", n: p.name, x: p.byHost ? " was added by the host" : " joined" }); });
+  players.forEach((p) => { if (p.joinedAt && !p.claims) E.push({ at: p.joinedAt, i: "👋", n: p.name, x: p.byHost ? " was added by the host" : " joined" }); });
   st.games.forEach((g) => {
     if (g.status === "cancelled") return;
     E.push({ at: g.calledAt, i: "📣", x: "Court " + g.court + " called: " + pair(g), names: g.players });
     if (g.startedAt != null && g.startedAt !== g.calledAt) E.push({ at: g.startedAt, i: "🏸", x: "Court " + g.court + " has started", names: g.players });
     if (g.status === "done" && g.endedAt) E.push({ at: g.endedAt, i: "🏁", x: "Court " + g.court + " has ended · " + mins(g.endedAt - (g.startedAt != null ? g.startedAt : g.calledAt)) + " min", names: g.players });
   });
+  // New booked hours that have begun since play started.
+  if (st.plan && st.startedAt) {
+    const base = new Date(st.startedAt), p = String(st.start).split(":");
+    base.setHours(+p[0], +p[1] || 0, 0, 0);
+    if (base.getTime() > st.startedAt + 12 * 3600000) base.setDate(base.getDate() - 1);
+    for (let k = 1; k <= st.plan.length; k++) {
+      const at = base.getTime() + k * 3600000;
+      if (at <= st.startedAt || at > now()) continue;
+      E.push(k < st.plan.length ? { at, i: "🕐", x: addMin(st.start, 60 * k) + ": now on " + courtsStr(st.plan[k].courts) } : { at, i: "⏰", x: "Booked time is over" });
+    }
+  }
   const L = { in: ["✅", " checked in"], out: ["🚪", " checked out"], rest: ["😴", " is resting"], ready: ["💪", " is ready to play"], left: ["👋", " left the session"], removed: ["✖️", " was removed"],
-    play: ["🎉", "Play started!"], end: ["🛑", "The session has ended"], reopen: ["🔄", "The session was reopened"] };
+    back: ["🔁", " is back on a new phone"], play: ["🎉", "Play started!"], end: ["🛑", "The session has ended"], reopen: ["🔄", "The session was reopened"] };
   (st.log || []).forEach((e) => {
-    if (e.t === "courts") E.push({ at: e.at, i: "🔢", x: "Now playing on " + e.n + " court" + (e.n === "1" ? "" : "s") });
+    if (e.t === "courts") E.push({ at: e.at, i: "🔢", x: /^\d+$/.test(e.n) ? "Now playing on " + e.n + " court" + (e.n === "1" ? "" : "s") : "Courts now: " + e.n });
     else if (e.t === "undo") E.push({ at: e.at, i: "↩️", x: e.n + " wasn’t finished after all: game put back" });
     else if (L[e.t]) E.push(e.n ? { at: e.at, i: L[e.t][0], n: e.n, x: L[e.t][1] } : { at: e.at, i: L[e.t][0], x: L[e.t][1] });
   });
@@ -344,14 +478,14 @@ function logHtml() {
   const row = (e) => '<li class="lg' + ((e.n && e.n === me) || (e.names && e.names.indexOf(me) >= 0) ? " mine" : "") + '"><span class="lg-t num">' + clock(e.at) + '</span><span class="lg-i" aria-hidden="true">' + e.i + "</span>"
     + '<span class="lg-x">' + (e.n ? "<b>" + esc(e.n) + "</b>" : "") + esc(e.x) + "</span></li>";
   let h = '<section class="sec"><h2 class="sec-h">Live log <span class="live-dot" aria-hidden="true"></span></h2><ul class="log">' + E.slice(0, 12).map(row).join("") + "</ul>";
-  if (E.length > 12) h += '<details class="more"><summary>Show earlier (' + (E.length - 12) + ")</summary><ul class=\"log\">" + E.slice(12, 200).map(row).join("") + "</ul></details>";
+  if (E.length > 12) h += '<details class="more"><summary>Show earlier (' + (E.length - 12) + ')</summary><ul class="log">' + E.slice(12, 200).map(row).join("") + "</ul></details>";
   return h + "</section>";
 }
 
 function finishedHtml() {
   const done = st.games.filter((g) => g.status === "done").slice().reverse();
   if (!done.length) return "";
-  let h = '<details class="sec"><summary class="sec-h">Finished games <span class="count num">' + done.length + "</span></summary><ul class=\"plist\">";
+  let h = '<details class="sec"><summary class="sec-h">Finished games <span class="count num">' + done.length + '</span></summary><ul class="plist">';
   done.forEach((g) => {
     h += '<li class="prow"><span class="hint num">' + clock(g.startedAt) + "–" + clock(g.endedAt) + " · C" + g.court + '</span><span class="pname">' + esc(g.players[0]) + " & " + esc(g.players[1]) + " v " + esc(g.players[2]) + " & " + esc(g.players[3]) + "</span></li>";
   });
@@ -384,11 +518,14 @@ function render() {
   LOOKS = {}; players.forEach((p) => { LOOKS[p.name] = p.look; });
   const open = Array.from($app.querySelectorAll("details[open]")).length > 0;
   let h;
-  if (!code) h = homeHtml();
+  if (!code) h = view === "join" ? joinViewHtml() : view === "host" ? hostViewHtml() : view === "me" ? profileViewHtml() : landingHtml();
   else if (storeErr) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><p class="w">' + esc(storeErr) + '</p><p><a href="./">Back to the start</a></p>';
   else if (!sessLoaded) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><p class="hint">' + (slow ? "Still trying to reach the session. Check your signal; it appears as soon as it loads." : "Loading session " + esc(code) + "…") + "</p>";
   else if (!sess) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><section class="card"><h2>No session with code ' + esc(code) + '</h2><p>Check the code with the host. Codes are 5 letters and numbers.</p><div class="row"><a class="btn" href="./">Back to the start</a></div></section>';
   else h = sessionHtml();
+  // Play the pop-in animation only when a different screen opens.
+  const key = (code || "") + "|" + view + "|" + (st ? (st.started ? 1 : 0) + "" + (editing ? 1 : 0) + (myDoc() ? 1 : 0) : "");
+  if (key !== lastKey) { lastKey = key; $app.classList.add("enter"); clearTimeout(enterTimer); enterTimer = setTimeout(() => $app.classList.remove("enter"), 400); }
   $app.innerHTML = h;
   if (open) $app.querySelectorAll("details").forEach((d) => { d.open = true; });
 }
@@ -399,13 +536,34 @@ function safeRender() {
 }
 
 function usedLooks(exceptId) { const u = {}; players.forEach((p) => { if (p.id !== exceptId && typeof p.look === "number") u[p.look] = 1; }); return u; }
-function nameTaken(name, exceptId) { const k = name.toLowerCase(); return players.some((p) => p.id !== exceptId && p.name.toLowerCase() === k); }
+function findName(name, exceptId) { const k = name.toLowerCase(); return players.find((p) => p.id !== exceptId && p.name.toLowerCase() === k); }
 
 // ---------- events ----------
 $app.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-act]"); if (!t || t.disabled) return;
-  const a = t.dataset.act;
-  msg = "";
+  const a = t.dataset.act, v = t.dataset.v != null ? +t.dataset.v : null;
+  if (a !== "share") msg = "";
+  // Character maker
+  if (a.startsWith("ed-") && ed) {
+    if (a === "ed-c") ed.look.c = v; else if (a === "ed-hat") ed.look.hat = v; else if (a === "ed-hc") ed.look.hc = v; else if (a === "ed-gl") ed.look.gl = v;
+    else if (a === "ed-lv") ed.level = v < 0 ? null : v;
+    else if (a === "ed-rand") ed.look = randomLook();
+    else if (a === "ed-cancel") { editing = false; ed = null; }
+    render(); return;
+  }
+  // Host form
+  if (a.startsWith("hp-") && hf) {
+    const k = +t.dataset.b;
+    if (a === "hp-court") toggleCourt(hf.plan, k, +t.dataset.n);
+    else if (a === "hp-addblk") addHour(hf.plan);
+    else if (a === "hp-delblk") hf.plan.splice(k, 1);
+    else if (a === "hp-load") { const p = presets()[+t.dataset.i]; if (p) { hf = Object.assign({}, hf, { title: p.title, start: p.start, estMin: p.estMin, plan: clone(p.plan) }); msg = "Loaded “" + p.name + "”. Check the court numbers for this week."; } }
+    else if (a === "hp-pdel") { const list = presets(); list.splice(+t.dataset.i, 1); lsSet("lineup.presets", JSON.stringify(list)); }
+    else if (a === "hp-psave") { const n = cleanName((document.getElementById("hp-pname") || {}).value) || hf.title || "Preset"; savePreset(n, hf); presetNaming = false; msg = "Preset “" + n + "” saved on this phone."; }
+    render(); return;
+  }
+  if (a === "pname1") { presetNaming = true; render(); const el = document.querySelector("[id$='-pname']"); if (el) el.focus(); return; }
+  if (a === "pname0") { presetNaming = false; render(); return; }
   if (a === "copy") {
     const txt = asText();
     try { navigator.clipboard.writeText(txt).then(() => { msg = "Copied. Paste it into your group chat."; copyText = null; render(); }, () => { copyText = txt; render(); }); }
@@ -423,14 +581,25 @@ $app.addEventListener("click", async (e) => {
   if (a === "noinstall") { hideInstall = true; lsSet("lineup.noinstall", "1"); render(); return; }
   if (!st) return;
 
+  if (a === "claim0") { claimFor = null; formErr.name = "Pick a different name, for example with an initial."; render(); return; }
+  if (a === "claim1" && claimFor) {
+    const o = claimFor, look = typeof o.look === "number" ? o.look : encodeLook(ed.look), level = o.level != null ? o.level : ed.level;
+    const data = { name: o.name, here: !!o.here, rest: !!o.rest, look, level: level == null ? null : level, joinedAt: o.joinedAt || now(), claims: o.id };
+    if (o.readyAt) data.readyAt = o.readyAt;
+    claimFor = null;
+    saveProfile({ name: o.name, look: decodeLook(look), level: data.level });
+    return act(async () => { await store.setPlayer(code, store.uid, data); note("back", o.name); });
+  }
   const d = myDoc();
   if (d) {
     if (a === "me-in") return playerDo(d, { here: true, rest: false, readyAt: now() }, "in");
     if (a === "me-out") return playerDo(d, { here: false, rest: false }, "out");
     if (a === "me-rest") return playerDo(d, { rest: true }, "rest");
     if (a === "me-ready") return playerDo(d, history(st.games).busy[d.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
-    if (a === "mylook") return setMe(d.id, { look: freeLook(usedLooks(d.id), d.look) });
-    if (a === "leave" && d) return act(async () => { await note("left", d.name); await store.removePlayer(code, d.id); });
+    if (a === "myedit") { startEditor({ name: d.name, look: typeof d.look === "number" ? d.look : null, level: d.level }); editing = true; render(); return; }
+    if (a === "leave1") { confirmLeave = true; render(); return; }
+    if (a === "leave0") { confirmLeave = false; render(); return; }
+    if (a === "leave2") { confirmLeave = false; return act(async () => { await note("left", d.name); await store.removePlayer(code, d.id); }); }
   }
   if (a === "g-start") return startGame(t.dataset.id);
   if (a === "g-end") { confetti(t); return endGame(t.dataset.id); }
@@ -443,8 +612,23 @@ $app.addEventListener("click", async (e) => {
   if (a === "p-rest" && p) return playerDo(p, { rest: true }, "rest");
   if (a === "p-ready" && p) return playerDo(p, history(st.games).busy[p.name] ? { rest: false } : { rest: false, readyAt: now() }, "ready");
   if (a === "p-remove" && p) return act(async () => { await note("removed", p.name); await store.removePlayer(code, p.id); });
+  // Session court plan
+  if (a === "sp-court" || a === "sp-addblk" || a === "sp-delblk") {
+    const k = +t.dataset.b, n = +t.dataset.n;
+    return change((s) => {
+      if (!s.plan) return false;
+      const P = planState(s, now()), cur = P && !P.over ? P.k : -1;
+      if (a === "sp-court") { if (s.started && P && (P.over || k < P.k)) return false; toggleCourt(s.plan, k, n); }
+      else if (a === "sp-addblk") addHour(s.plan);
+      else { if (s.started && P && k <= P.k) return false; s.plan.splice(k, 1); }
+      s.courts = s.plan[0].courts.length;
+      if (s.started && (a !== "sp-court" || k === cur)) { const c = courtList(s, now()); pushLog(s, "courts", c.length ? c.join(", ") : "none"); }
+    });
+  }
+  if (a === "sp-psave") { const n = cleanName((document.getElementById("sp-pname") || {}).value) || st.title || "Preset"; savePreset(n, st); presetNaming = false; msg = "Preset “" + n + "” saved on this phone."; render(); return; }
   if (a === "start") {
     if (players.filter((x) => x.here && !x.rest).length < 4) { msg = "At least 4 people need to be checked in to start."; render(); return; }
+    if (st.plan && !courtsNow().length) { msg = "The booked hours are over. Add an hour or change the start time first."; render(); return; }
     confetti(t);
     return change((s) => { s.started = true; s.ended = false; s.startedAt = now(); s.date = isoDate(new Date()); s.games = []; pushLog(s, "play"); });
   }
@@ -472,7 +656,6 @@ function confetti(from) {
   document.body.appendChild(box);
   setTimeout(() => box.remove(), 1800);
 }
-async function act(fn) { try { await fn(); } catch (e) { msg = "That didn’t go through (" + ((e && e.code) || "error") + "). Check your signal and try again."; render(); } }
 
 $app.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -480,52 +663,74 @@ $app.addEventListener("submit", async (e) => {
   if (id === "f-join") {
     const c = cleanCode(document.getElementById("j-code").value);
     if (c.length < 4) { formErr.join = "Codes are 5 letters and numbers, for example K7QPA."; render(); return; }
-    location.search = "?s=" + c; return;
+    location.href = location.pathname + "?s=" + c; return;
+  }
+  if (id === "f-prof") {
+    const name = cleanName(ed.name);
+    if (!name) { formErr.prof = "Type your name first."; render(); return; }
+    formErr.prof = ""; saveProfile({ name, look: ed.look, level: ed.level }); ed = null; msg = "Character saved."; location.hash = ""; return;
   }
   if (id === "f-host") {
     if (!store) { formErr.host = storeErr || "Still connecting. Try again in a moment."; render(); return; }
-    const f = { title: document.getElementById("h-title").value.trim(), date: document.getElementById("h-date").value, start: document.getElementById("h-start").value,
-      courts: document.getElementById("h-courts").value, estMin: document.getElementById("h-est").value };
+    const empty = hf.plan.findIndex((b) => !b.courts.length);
+    if (empty >= 0) { formErr.host = "Pick at least one court for " + addMin(hf.start, 60 * empty) + "–" + addMin(hf.start, 60 * (empty + 1)) + ", or remove that hour."; render(); return; }
     busy = true; formErr.host = ""; render();
+    lsSet("lineup.lasthost", JSON.stringify({ title: hf.title, start: hf.start, estMin: hf.estMin, plan: hf.plan }));
     for (let tries = 0; tries < 5; tries++) {
       const c = newCode();
-      try { await store.createSession(c, newState(f)); location.search = "?s=" + c; return; }
+      try { await store.createSession(c, newState(hf)); location.href = location.pathname + "?s=" + c; return; }
       catch (err) { if (!err || err.code !== "already-exists") { busy = false; formErr.host = "Could not create the session (" + ((err && err.code) || "error") + "). Check your signal and try again."; render(); return; } }
     }
     busy = false; formErr.host = "Could not find a free code. Try again."; render(); return;
   }
   if (id === "f-name") {
-    const name = cleanName(document.getElementById("n-name").value);
+    const name = cleanName(ed.name);
     if (!name) { formErr.name = "Type your name first."; render(); return; }
-    if (nameTaken(name, store.uid)) { formErr.name = "Someone called " + name + " has already joined. Add an initial, for example " + name + " K."; render(); document.getElementById("n-name").value = name; return; }
+    const other = findName(name, store.uid);
+    if (other) { formErr.name = ""; claimFor = other; render(); return; }
     formErr.name = "";
-    return act(() => store.setPlayer(code, store.uid, { name, here: false, rest: false, look: freeLook(usedLooks(store.uid)), joinedAt: now() }));
+    saveProfile({ name, look: ed.look, level: ed.level });
+    return act(() => store.setPlayer(code, store.uid, { name, here: false, rest: false, look: encodeLook(ed.look), level: ed.level, joinedAt: now() }));
+  }
+  if (id === "f-edit") {
+    const d = myDoc(); if (!d) return;
+    editing = false;
+    saveProfile({ name: d.name, look: ed.look, level: ed.level });
+    const look = encodeLook(ed.look), level = ed.level; ed = null;
+    return setMe(d.id, { look, level });
   }
   if (id === "f-add" && isHost()) {
     const name = cleanName(document.getElementById("a-name").value);
     if (!name) return;
-    if (nameTaken(name, null)) { formErr.add = name + " is already on the list."; render(); return; }
+    if (findName(name, null)) { formErr.add = name + " is already on the list."; render(); return; }
     formErr.add = "";
     return act(() => store.setPlayer(code, store.newPlayerId(), { name, here: true, rest: false, readyAt: now(), look: freeLook(usedLooks(null)), joinedAt: now(), byHost: true }));
   }
 });
 
+$app.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.id === "ed-name" && ed) ed.name = t.value;
+  if (t.dataset.hf && hf) hf[t.dataset.hf] = t.dataset.hf === "estMin" ? +t.value : t.value;
+});
 $app.addEventListener("change", (e) => {
   const t = e.target;
-  if (t.id === "mix" && isHost()) { const v = t.checked; change((s) => { s.mix = v; }); return; }
+  if (t.dataset.hf && hf) { hf[t.dataset.hf] = t.dataset.hf === "estMin" ? +t.value : t.value; if (t.dataset.hf === "start") render(); return; }
+  if (t.id === "mix" && isHost()) { const val = t.checked; change((s) => { s.mix = val; }); return; }
   if (!isHost() || !st || !t.dataset.f) return;
-  const f = t.dataset.f, v = t.value;
+  const f = t.dataset.f, val = t.value;
   change((s) => {
     if (s.started) return false;
-    if (f === "courts") s.courts = Math.max(1, Math.min(20, Math.round(+v) || 1));
-    else if (f === "estMin") s.estMin = +v;
-    else s[f] = f === "title" ? v.slice(0, 40) : v;
+    if (f === "courts") s.courts = Math.max(1, Math.min(20, Math.round(+val) || 1));
+    else if (f === "estMin") s.estMin = +val;
+    else s[f] = f === "title" ? val.slice(0, 40) : val;
   });
 });
 $app.addEventListener("focusout", () => { if (deferredRender) setTimeout(() => { if (deferredRender) safeRender(); }, 0); });
+window.addEventListener("hashchange", () => { view = location.hash.slice(1); msg = ""; formErr = {}; presetNaming = false; if (view === "me") ed = null; if (!code) { render(); window.scrollTo(0, 0); } });
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; safeRender(); });
-// Keep "playing 7 min" and the estimates current.
-setInterval(() => { if (live()) safeRender(); }, 30000);
+// Keep "playing 7 min" and the estimates current, and call games onto courts when a new booked hour begins.
+setInterval(() => { if (live()) { safeRender(); autoFill(); } }, 30000);
 
 // ---------- start ----------
 render();
@@ -543,7 +748,10 @@ const slowTimer = setTimeout(() => { slow = true; if (code && !sessLoaded) rende
     safeRender(); autoFill();
   }, (err) => { msg = "Live updates stopped (" + ((err && err.code) || "error") + "). Close and reopen the app."; render(); });
   store.watchPlayers(code, (list) => {
-    players = list.filter((p) => p && typeof p.name === "string");
+    // Someone who came back on a new phone "claims" their old entry; the old one is then hidden.
+    const valid = list.filter((p) => p && typeof p.name === "string"), claimed = {};
+    valid.forEach((p) => { if (p.claims) claimed[p.claims] = 1; });
+    players = valid.filter((p) => !claimed[p.id]);
     safeRender(); autoFill();
   }, () => {});
 })();

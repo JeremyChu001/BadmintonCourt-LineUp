@@ -5,17 +5,17 @@ A badminton doubles app for social groups that people add to their phone's home 
 ## How a session works
 Courts run on their own, because real games don't all take the same time. When a game finishes, the four players who have waited longest are called to that court.
 
-1. **The host** taps **Create session**: name, date, planned start, number of courts and a rough game length. They get a code (for example `K7QPA`) and a **Share link** button.
-2. **Players** open the link or enter the code, and type their name. Each gets their own piece: a coloured pawn with a hat and glasses. Tap it to change it.
-3. At the court, players tap **Check in**. The host can check anyone in or out, and can add people who don't have a phone.
-4. The host taps **Start play**. The first games are called straight away.
-5. During play, each player's phone shows one of these:
-   - **Go to Court 2**, with partner and opponents. Tap **We've started**.
-   - **On Court 2 · 7 min**. Tap **Game finished** when it ends. The next four are called to that court at once.
-   - **Likely next: Court 1, about 19:42**. This is a guess from who is waiting and how long games have been taking.
-   - **Rest: skip my turn** takes a player out of the queue until they tap **Ready to play**. They then join the back of the queue. A player in a game can choose **Rest after this game**.
-6. Any of the four players in a game, or the host, can mark it started or finished. If it was marked finished by mistake, **Not finished? Put it back** restores it, as long as the next game on that court hasn't started.
-7. The host can add or remove a court and end the session. **Mix up groups** (on by default) stops the same four from being called together over and over. The cost is that someone occasionally plays two games in a row.
+1. **The first page** has two big buttons, **Join a session** and **Host a session**, plus **Your character**: pick a colour, hat, hat colour, eyes and smash level (🪶 Light, 🏸 Medium or 💥 Heavy smasher). The character and name are saved on that phone, so joining next week takes one tap.
+2. **The host** chooses a name, date, the time the first hour starts and a rough game length. Then, for each hour, they tap the numbers of the courts booked (1–18), for example 19:00–20:00 on courts 3 and 7, then 20:00–21:00 on courts 3, 7 and 12. **Save as preset** keeps these settings on the host's phone for next time. They then get a code and a **Share link** button.
+3. **Players** open the link or enter the code and join with their character. At the court they tap **Check in**. The host can check anyone in or out, and can add people who don't have a phone.
+4. The host taps **Start play**, and the first games are called straight away.
+5. **During play:**
+   - Players see **Go to Court 7** and tap **We've started**, then **Game finished**. They also see **Likely next: Court 3, about 19:42**.
+   - **Rest: skip my turn** takes a player out of the queue until they tap **Ready to play**.
+   - Courts change on the hour to match the booking. A game still going when its court's booking ends can finish, but nobody new is called there. After the last booked hour, no new games are called. The host can **+ Add another hour** or change courts at any time.
+   - **Not finished? Put it back** undoes a mistaken "Game finished", as long as the next game on that court hasn't started.
+   - The **Live log** at the bottom shows who joined, checked in or rested, and each court starting and ending.
+6. **Rejoining on a new phone or browser:** someone who joins with a name already in the session is asked **"Is that you?"**. Saying yes takes over the old entry, with the same games, character and check-in. This relies on trust: anyone could claim a name. Note that the iPhone home-screen app and Safari count as different browsers.
 
 **Fairness.** The queue is first-come, first-served by when each player last finished, so games even out over the evening. In simulations with random game lengths of 8–18 minutes, everyone ended within 2 games of each other. People who arrive late, or rest, play fewer games. Playing two in a row is unavoidable when there are only a few more players than court places. For example, with 10 players on 2 courts, a finishing court has only 2 people waiting to replace its 4.
 

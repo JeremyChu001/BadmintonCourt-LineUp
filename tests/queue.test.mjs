@@ -100,3 +100,34 @@ test("the forecast brings in players coming off court when fewer than four are w
   assert.ok(fc[0].at > 0);
   assert.ok(fc.every((f) => new Set(f.players).size === 4));
 });
+
+test("booked court numbers change hour by hour, and no new games are called after the booking ends", async () => {
+  const { courtList, planState } = await import("../queue.js");
+  const at = (h, m) => new Date(2027, 0, 7, h, m).getTime();
+  const st = { started: true, ended: false, seed: 1, estMin: 12, start: "19:00", plan: [{ courts: [7, 3] }, { courts: [3, 4, 12] }], games: [] };
+  assert.deepEqual(courtList(st, at(18, 40)), [3, 7]);
+  assert.deepEqual(courtList(st, at(19, 59)), [3, 7]);
+  assert.deepEqual(courtList(st, at(20, 0)), [3, 4, 12]);
+  assert.deepEqual(courtList(st, at(21, 5)), []);
+  assert.equal(planState(st, at(21, 5)).over, true);
+  const ps = people("ABCDEFGHIJKL");
+  fill(st, ps, at(19, 0));
+  assert.deepEqual(st.games.map((g) => g.court).sort((a, b) => a - b), [3, 7]);
+  fill(st, ps, at(20, 1));
+  assert.deepEqual(st.games.map((g) => g.court).sort((a, b) => a - b), [3, 4, 7]); // 12 needs 4 more free players
+  const before = st.games.length;
+  st.games.forEach((g) => { g.status = "done"; g.endedAt = at(21, 1); });
+  fill(st, ps, at(21, 2));
+  assert.equal(st.games.length, before);
+});
+
+test("in the morning, an evening booking hasn't started yet; a booking past midnight carries on", async () => {
+  const { courtList, planState } = await import("../queue.js");
+  const at = (h, m) => new Date(2027, 0, 7, h, m).getTime();
+  const eve = { start: "19:00", plan: [{ courts: [3] }, { courts: [4] }] };
+  assert.deepEqual(courtList(eve, at(5, 30)), [3]);
+  assert.equal(planState(eve, at(5, 30)).over, false);
+  const late = { start: "23:00", plan: [{ courts: [5] }, { courts: [6] }] };
+  assert.deepEqual(courtList(late, at(0, 15)), [6]);
+  assert.deepEqual(courtList(late, at(1, 5)), []);
+});
