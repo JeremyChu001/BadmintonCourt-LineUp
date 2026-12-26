@@ -334,6 +334,7 @@ function hostViewHtml() {
     + field("Rough minutes per game", sel("h-est", 'data-hf="estMin"', minOpts, hf.estMin))
     + "</div><h3>Booked courts</h3><p class=\"hint\">Tap the court numbers you’ve booked for each hour. The app switches courts on the hour.</p>"
     + planHtml("hp", hf.plan, hf.start, null) + presetSaveHtml("hp", hf.title)
+    + (profile() ? '<label class="check"><input type="checkbox" id="h-play"' + (hf.play !== false ? " checked" : "") + "> I’m playing too, as <b>" + esc(profile().name) + "</b></label>" : '<p class="hint">Playing too? Join from the Play tab once the session is made.</p>')
     + errHtml("host") + '<div class="row"><button class="btn primary big-btn" type="submit"' + (busy ? " disabled" : "") + ">" + (busy ? "Creating…" : "Create session") + "</button></div></form>";
   return h;
 }
@@ -440,6 +441,22 @@ function youHtml(fc) {
 }
 function ordinal(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
+// The host's Play tab: the Start button before play; every court (with Game finished) during play.
+function startPanelHtml() {
+  const here = players.filter((p) => p.here && !p.rest).length, n = courtsNow().length, used = Math.min(n, Math.floor(here / 4));
+  return '<section class="card host"><h2>Ready to start?</h2><p><b>' + here + "</b> checked in, " + players.length + " registered. "
+    + (here >= 4 ? used * 4 + " go on " + used + " court" + (used === 1 ? "" : "s") + " straight away" + (here - used * 4 ? "; " + (here - used * 4) + " start in the queue." : ".") : "At least 4 people need to be checked in.") + "</p>"
+    + '<div class="row"><button class="btn primary big-btn" data-act="start"' + (here < 4 ? " disabled" : "") + '>Start play</button><button class="btn" data-act="tab" data-t="players">Check people in</button></div>'
+    + '<p class="hint">After that the app runs itself: when a game ends, someone taps “Game finished”, and the four who have waited longest are called to that court.</p></section>';
+}
+function hostJoinHtml() {
+  const p = profile();
+  if (lsJson("lineup.onlyhost", {})[code]) return "";
+  if (!p || !p.name || findName(cleanName(p.name), null)) return null; // fall back to the full join form
+  return '<section class="card me slim-join">' + pieceOf(encodeLook(p.look), 48) + '<div class="next"><b>Playing too?</b><span class="sub">Join the queue as ' + esc(p.name) + ".</span></div>"
+    + '<div class="row"><button class="btn primary" data-act="hostjoin">Join as ' + esc(p.name) + '</button><button class="btn ghost" data-act="onlyhost">I’m only hosting</button></div></section>';
+}
+
 function hostHtml() {
   const here = players.filter((p) => p.here && !p.rest).length, P = planState(st, now());
   let h = '<section class="card host"><h2>You’re hosting</h2>';
@@ -452,10 +469,7 @@ function hostHtml() {
       + field("Rough minutes per game", sel("s-est", 'data-f="estMin"', minOpts, st.estMin))
       + "</div>";
     if (st.plan) h += "<h3>Booked courts</h3>" + planHtml("sp", st.plan, st.start, null) + presetSaveHtml("sp", st.title);
-    const n = courtsNow().length, used = Math.min(n, Math.floor(here / 4));
-    h += "<p>" + here + " ready to play, " + players.length + " registered. " + (here >= 4 ? used * 4 + " go on " + used + " court" + (used === 1 ? "" : "s") + " straight away" + (here - used * 4 ? "; " + (here - used * 4) + " start in the queue." : ".") : "At least 4 people need to be checked in to start.") + "</p>";
-    h += '<div class="row"><button class="btn primary big-btn" data-act="start"' + (here < 4 ? " disabled" : "") + ">Start play</button></div>"
-      + '<p class="hint">After that the app runs itself: players tap “Game finished”, and the four who have waited longest are called to that court.</p>';
+    h += '<p class="hint">Start play is on the Play tab.</p>';
   } else if (!st.ended) {
     if (st.plan) {
       if (P && P.over) h += '<div class="note">Your booked hours ended at ' + addMin(st.start, 60 * st.plan.length) + ". No new games are being called. Add an hour if you’re still playing.</div>";
@@ -603,11 +617,12 @@ function finishedHtml() {
 }
 
 // Tabs: players land on "My game"; everything else is one tap away.
+// Players: My game · Courts · Players · Log.  Host: Play (own game + every court) · Players · Log · Settings.
 function tabsFor() {
+  if (isHost()) return [["me", "🏸", "Play"], ["players", "👥", "Players"], ["log", "📜", "Log"], ["host", "⚙️", "Settings"]];
   const t = [["me", "🏸", "My game"]];
   if (st.started) t.push(["courts", "🟩", "Courts"]);
   t.push(["players", "👥", "Players"], ["log", "📜", "Log"]);
-  if (isHost()) t.push(["host", "📋", "Host"]);
   return t;
 }
 function tabBarHtml() {
@@ -619,7 +634,12 @@ function sessionHtml() {
   if (!tabsFor().some((x) => x[0] === tab)) tab = "me";
   const fc = forecast();
   let h = headerHtml() + noticesHtml();
-  if (tab === "me") h += installHtml() + youHtml(fc);
+  if (tab === "me" && isHost() && !st.ended) {
+    const d = myDoc(), j = d ? "" : hostJoinHtml();
+    h += installHtml() + (d || j === null ? youHtml(fc) : j);
+    if (!st.started) h += startPanelHtml();
+    else h += courtsHtml().replace('<h2 class="sec-h">Courts</h2>', '<h2 class="sec-h">All courts</h2>') + (live() ? upNextHtml(fc) : "");
+  } else if (tab === "me") h += installHtml() + youHtml(fc);
   else if (tab === "courts") h += courtsHtml() + (live() ? upNextHtml(fc) : "") + '<div class="row"><button class="btn" data-act="copy">Copy as text for the group chat</button></div>';
   else if (tab === "players") h += playersHtml();
   else if (tab === "log") h += (st.started && !st.ended ? awardsHtml(false) : "") + (logHtml() || '<p class="hint">Nothing has happened yet.</p>') + (st.started ? finishedHtml() : "");
@@ -716,6 +736,11 @@ $app.addEventListener("click", async (e) => {
     try { await navigator.clipboard.writeText(url); msg = "Link copied: " + url; } catch (err) { msg = "Share this link: " + url; }
     render(); return;
   }
+  if (a === "hostjoin") {
+    const p = profile(); if (!p) return;
+    return act(() => store.setPlayer(code, store.uid, { name: cleanName(p.name), here: true, rest: false, readyAt: now(), look: encodeLook(p.look), level: p.level == null ? null : p.level, joinedAt: now() }));
+  }
+  if (a === "onlyhost") { const o = lsJson("lineup.onlyhost", {}); o[code] = 1; lsSet("lineup.onlyhost", JSON.stringify(o)); render(); return; }
   if (a === "tab") { tab = t.dataset.t; editing = false; render(); window.scrollTo(0, 0); return; }
   if (a === "closecopy") { copyText = null; render(); return; }
   if (a === "install") { if (installEvt) { installEvt.prompt(); try { await installEvt.userChoice; } catch (err) {} installEvt = null; render(); } return; }
@@ -823,7 +848,14 @@ $app.addEventListener("submit", async (e) => {
     lsSet("lineup.lasthost", JSON.stringify({ title: hf.title, start: hf.start, estMin: hf.estMin, plan: hf.plan }));
     for (let tries = 0; tries < 5; tries++) {
       const c = newCode();
-      try { await store.createSession(c, newState(hf)); location.href = location.pathname + "?s=" + c; return; }
+      try {
+        await store.createSession(c, newState(hf));
+        const p = profile();
+        if (p && p.name && hf.play !== false) {
+          try { await store.setPlayer(c, store.uid, { name: cleanName(p.name), here: false, rest: false, look: encodeLook(p.look), level: p.level == null ? null : p.level, joinedAt: now() }); } catch (e) {}
+        }
+        location.href = location.pathname + "?s=" + c; return;
+      }
       catch (err) { if (!err || err.code !== "already-exists") { busy = false; formErr.host = "Could not create the session (" + ((err && err.code) || "error") + "). Check your signal and try again."; render(); return; } }
     }
     busy = false; formErr.host = "Could not find a free code. Try again."; render(); return;
@@ -861,6 +893,7 @@ $app.addEventListener("input", (e) => {
 $app.addEventListener("change", (e) => {
   const t = e.target;
   if (t.dataset.hf && hf) { hf[t.dataset.hf] = t.dataset.hf === "estMin" ? +t.value : t.value; if (t.dataset.hf === "start") render(); return; }
+  if (t.id === "h-play" && hf) { hf.play = t.checked; return; }
   if (t.id === "mix" && isHost()) { const val = t.checked; change((s) => { s.mix = val; }); return; }
   if (!isHost() || !st || !t.dataset.f) return;
   const f = t.dataset.f, val = t.value;
@@ -889,7 +922,6 @@ const slowTimer = setTimeout(() => { slow = true; if (code && !sessLoaded) rende
     sessLoaded = true; sess = s;
     if (!s) { st = null; render(); return; }
     if (s.state.v !== 3) { storeErr = "This session was made with an older version of the app. Start a new one."; render(); return; }
-    if (!st && s.hostUid === store.uid && !s.state.started) tab = "host"; // a host starts on the Host tab before play
     if (st && !st.ended && s.state.ended) { tab = "me"; editing = false; } // show everyone the awards
     st = s.state; remember(st);
     // When you're called to a court, jump to "My game" and give the phone a buzz.

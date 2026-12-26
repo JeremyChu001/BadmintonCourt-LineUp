@@ -344,3 +344,4 @@ a.card.rec{display:block;color:inherit;text-decoration:none}
 .rec-big b{font-family:var(--display);font-size:1.8rem;color:var(--ink);letter-spacing:0;line-height:1.1}
 .rec-wl{margin-left:auto;font-weight:900}
 #app:has(.tabbar){padding-bottom:96px}
+.slim-join{display:flex;flex-wrap:wrap;align-items:center;gap:12px}.slim-join .row{flex-basis:100%}
