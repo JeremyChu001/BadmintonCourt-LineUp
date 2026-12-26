@@ -35,6 +35,7 @@ let view = location.hash.slice(1);
 let store = null, storeErr = "", slow = false;
 let sess = null, st = null, sessLoaded = false, players = [];
 let msg = "", copyText = null, confirmEnd = false, confirmLeave = false, formErr = {}, busy = false, deferredRender = false, fillTimer = null;
+let tab = "me", lastCalled = null, picking = null;
 let ed = null, editing = false, claimFor = null, hf = null, presetNaming = false;
 let installEvt = null, hideInstall = lsGet("lineup.noinstall") === "1";
 let LOOKS = {}, lastKey = null, enterTimer = null;
@@ -111,13 +112,55 @@ function autoFill() {
 }
 
 const gameById = (s, id) => s.games.find((g) => g.id === id);
-function startGame(id) { change((s) => { const g = gameById(s, id); if (!g || g.status !== "called") return false; g.status = "playing"; g.startedAt = now(); }); }
-function endGame(id) {
+// Results. g.win is the winning team: 0 = players[0] & players[1], 1 = players[2] & players[3]. g.by is who reported it,
+// g.ok the players who agreed, g.bad who said it was wrong. A result is confirmed once someone from the other team
+// (not the reporter's partner) agrees, or the host sets it.
+const teamOf = (g, n) => (g.players.indexOf(n) < 2 ? 0 : 1);
+const teamStr = (g, t) => (t === 0 ? g.players[0] + " & " + g.players[1] : g.players[2] + " & " + g.players[3]);
+function resultState(g) {
+  if (g.win == null) return "none";
+  if (g.bad) return "disputed";
+  if (g.by === "Host" || (g.ok || []).some((n) => g.players.indexOf(n) >= 0 && g.players.indexOf(g.by) >= 0 && teamOf(g, n) !== teamOf(g, g.by))) return "confirmed";
+  return "pending";
+}
+function setResult(s, g, w, by) {
+  g.win = w; g.by = by; g.ok = []; delete g.bad;
+  pushLog(s, "res", teamStr(g, w) + " beat " + teamStr(g, 1 - w) + " on Court " + g.court);
+}
+const reporter = () => myName() || (isHost() ? "Host" : "");
+// w: winning team, or -1 for "just finished".
+function endGame(id, w) {
+  const by = isHost() && !myDoc() ? "Host" : reporter();
   change((s) => {
     const g = gameById(s, id); if (!g || !isActive(g)) return false;
     if (g.startedAt == null) g.startedAt = g.calledAt;
     g.status = "done"; g.endedAt = now();
+    if (w === 0 || w === 1) setResult(s, g, w, by);
   });
+}
+function reportLater(id, w) {
+  const by = reporter();
+  change((s) => { const g = gameById(s, id); if (!g || g.status !== "done" || g.win != null) return false; setResult(s, g, w, by); });
+}
+function confirmResult(id, yes) {
+  const me = myName();
+  change((s) => {
+    const g = gameById(s, id); if (!g || g.win == null) return false;
+    if (yes) { g.ok = (g.ok || []).filter((n) => n !== me).concat(me); }
+    else { g.bad = me; pushLog(s, "dispute", me + " says the result on Court " + g.court + " is wrong"); }
+  });
+}
+function hostSetResult(id, w) {
+  change((s) => { const g = gameById(s, id); if (!g || g.status !== "done") return false; setResult(s, g, w, "Host"); });
+}
+// Wins and losses per player (disputed results don't count).
+function record() {
+  const R = {};
+  st.games.forEach((g) => {
+    if (g.status !== "done" || g.win == null || g.bad) return;
+    g.players.forEach((n, i) => { const r = R[n] || (R[n] = { w: 0, l: 0 }); if ((i < 2 ? 0 : 1) === g.win) r.w++; else r.l++; });
+  });
+  return R;
 }
 // Put a game that was marked finished by mistake back on court, as long as the next game there hasn't started.
 function canUndo(s, g) {
@@ -129,7 +172,7 @@ function undoGame(id) {
   change((s) => {
     const g = gameById(s, id); if (!canUndo(s, g)) return false;
     s.games.forEach((x) => { if (x.court === g.court && x.status === "called") { x.status = "cancelled"; x.endedAt = now(); } });
-    g.status = "playing"; delete g.endedAt; pushLog(s, "undo", "Court " + g.court);
+    g.status = "playing"; delete g.endedAt; delete g.win; delete g.by; delete g.ok; delete g.bad; pushLog(s, "undo", "Court " + g.court);
   });
 }
 
@@ -244,7 +287,7 @@ function initHostForm() {
 }
 function hostViewHtml() {
   if (!hf) initHostForm();
-  let h = back("#") + '<header class="top"><div><h1>Host a session</h1><p class="meta">You get a code and a link to share. Players register, check in at the court, and mark their games started and finished.</p></div></header>' + noticesHtml();
+  let h = back("#") + '<header class="top"><div><h1>Host a session</h1><p class="meta">You get a code and a link to share. Players register, check in at the court, and tap Game finished (with who won) when a game ends.</p></div></header>' + noticesHtml();
   const ps = presets();
   if (ps.length) {
     h += '<section class="card"><h2>Presets</h2><div class="presets">' + ps.map((p, i) => '<span class="preset"><button type="button" class="btn" data-act="hp-load" data-i="' + i + '">' + esc(p.name) + '</button><button type="button" class="btn sm ghost" data-act="hp-pdel" data-i="' + i + '" aria-label="Delete preset ' + esc(p.name) + '">✕</button></span>').join("") + "</div>"
@@ -265,24 +308,56 @@ function hostViewHtml() {
 function headerHtml() {
   const played = st.games.filter((g) => g.status === "done").length, P = planState(st, now()), cn = courtsNow();
   let meta = esc(dateStr(st.date));
-  const add = (s) => { meta += (meta ? " · " : "") + s; };
+  const add = (x) => { meta += (meta ? " · " : "") + x; };
   if (P) add(esc(st.start) + "–" + addMin(st.start, 60 * st.plan.length));
   else if (!st.started) add("Planned start " + esc(st.start));
-  if (st.started) add("Started " + clock(st.startedAt));
   if (cn.length) add(courtsStr(cn)); else if (P && P.over) add("Booking finished");
-  if (st.started) add(played + " game" + (played === 1 ? "" : "s") + " played" + (played ? " · about " + typicalMinutes(st) + " min each" : ""));
+  if (st.started && tab !== "me") add(played + " game" + (played === 1 ? "" : "s") + " played" + (played ? " · about " + typicalMinutes(st) + " min each" : ""));
   if (st.ended) add("Finished");
-  return '<header class="top"><div><p class="crumb"><a href="./">Badminton Line-Up</a></p><h1>' + esc(st.title || "Badminton") + (isHost() ? '<span class="badge">Host</span>' : "") + "</h1>"
-    + '<p class="meta">' + meta + "</p></div>"
-    + '<div class="codebox"><span class="lbl">Code</span><span class="code">' + esc(code) + '</span><div class="row"><button class="btn" data-act="share">Share link</button>' + (st.started ? '<button class="btn" data-act="copy">Copy as text</button>' : "") + "</div></div></header>";
+  return '<header class="top slim"><div><p class="crumb"><a href="./">Badminton Line-Up</a></p><h1>' + esc(st.title || "Badminton") + (isHost() ? '<span class="badge">Host</span>' : "") + "</h1>"
+    + '<p class="meta">' + meta + '</p></div><button class="codechip" data-act="share" aria-label="Share the session link"><span class="lbl">Code</span><b class="num">' + esc(code) + "</b><span>Share</span></button></header>";
 }
 
 function forecast() { return live() ? lookAhead(st, players, now(), Math.max(2, courtsNow().length * 2)) : []; }
 
+// "Who won?" after Game finished. From a player's point of view it's "We won" / "They won"; for the host, team names.
+function pickerHtml(g, me) {
+  const mine = me && g.players.indexOf(me) >= 0, t = mine ? teamOf(g, me) : 0;
+  const b = (w, label, cls) => '<button class="btn ' + cls + '" data-act="g-res" data-id="' + g.id + '" data-w="' + w + '">' + label + "</button>";
+  return '<div class="picker"><b>Who won?</b><div class="row">' + (mine ? b(t, "🏆 We won", "primary") + b(1 - t, "They won", "") : b(0, "🏆 " + esc(teamStr(g, 0)), "") + b(1, "🏆 " + esc(teamStr(g, 1)), ""))
+    + b(-1, "Just finished", "ghost") + '<button class="btn ghost" data-act="pick0">Back</button></div></div>';
+}
+// Results that need me: a confirmation of what someone else reported, or my last game with no result yet.
+function myResultsHtml(me) {
+  let h = "";
+  const done = st.games.filter((g) => g.status === "done" && g.players.indexOf(me) >= 0);
+  done.filter((g) => g.win != null && !g.bad && g.by !== me && g.by !== "Host" && (g.ok || []).indexOf(me) < 0).slice(-2).forEach((g) => {
+    const weWon = teamOf(g, me) === g.win;
+    h += '<section class="card resq"><span class="nc-l">Check this result · Court ' + g.court + " · " + clock(g.endedAt) + "</span><p><b>" + esc(g.by) + "</b> says <b>" + (weWon ? "you won 🏆" : "you lost") + "</b> (" + esc(teamStr(g, g.win)) + " won).</p>"
+      + '<div class="row"><button class="btn primary" data-act="r-ok" data-id="' + g.id + '">✅ That’s right</button><button class="btn" data-act="r-bad" data-id="' + g.id + '">❌ That’s wrong</button></div></section>';
+  });
+  const last = done[done.length - 1];
+  if (last && last.win == null && now() - last.endedAt < 3 * 3600000) {
+    const t = teamOf(last, me);
+    h += '<section class="card resq"><span class="nc-l">Your last game · Court ' + last.court + " · " + clock(last.endedAt) + "</span><p>Who won? With " + esc(last.players[last.players.indexOf(me) ^ 1]) + " against " + esc(teamStr(last, 1 - t)) + ".</p>"
+      + '<div class="row"><button class="btn primary" data-act="r-late" data-id="' + last.id + '" data-w="' + t + '">🏆 We won</button><button class="btn" data-act="r-late" data-id="' + last.id + '" data-w="' + (1 - t) + '">They won</button></div></section>';
+  }
+  return h;
+}
+
+// The two teams for a game, from my point of view: [[me, partner], [opponent, opponent]].
+function teams(g4, me) { const pos = g4.indexOf(me); return [[me, g4[pos ^ 1]], pos < 2 ? [g4[2], g4[3]] : [g4[0], g4[1]]]; }
+function matchupHtml(g4, me, sure) {
+  const [mine, opp] = teams(g4, me), L = (n) => levelOf((players.find((p) => p.name === n) || {}).level);
+  const person = (n, big) => '<div class="mu-p' + (n === me ? " you" : "") + '">' + pc(n, big ? 58 : 48) + '<span class="mu-n">' + esc(n === me ? "You" : n) + (L(n) && n !== me ? ' <span class="lvl-e" title="' + L(n).t + '">' + L(n).e + "</span>" : "") + "</span></div>";
+  return '<div class="mu"><div class="mu-side"><span class="mu-l">' + (sure ? "Your partner" : "Probably with") + "</span>" + person(mine[1], true) + person(mine[0]) + "</div>"
+    + '<div class="mu-vs" aria-hidden="true">VS</div>'
+    + '<div class="mu-side"><span class="mu-l">' + (sure ? "Against" : "Probably against") + "</span>" + person(opp[0]) + person(opp[1]) + "</div></div>";
+}
 function youHtml(fc) {
   const d = myDoc();
   if (!d) {
-    if (st.ended) return "";
+    if (st.ended) return '<section class="card"><p>This session has finished.</p></section>';
     if (claimFor) {
       return '<section class="card me"><h2>Is that you?</h2><div class="me-card">' + pc(claimFor.name, 56) + "<p><b>" + esc(claimFor.name) + "</b> is already in this session. If that’s you on a new phone or browser, carry on as them: same games, same character.</p></div>"
         + '<div class="row"><button class="btn primary" data-act="claim1">Yes, that’s me</button><button class="btn ghost" data-act="claim0">No, I’ll use another name</button></div></section>';
@@ -294,43 +369,40 @@ function youHtml(fc) {
   if (editing) {
     return '<form class="card me" id="f-edit"><h2>Your character</h2>' + editorHtml("edit") + '<div class="row"><button class="btn primary" type="submit">Save</button><button type="button" class="btn ghost" data-act="ed-cancel">Cancel</button></div></form>';
   }
-  const H = history(st.games), g = H.busy[d.name];
-  const status = !d.here ? "Not checked in" : d.rest ? "Resting" : g ? (g.status === "playing" ? "Playing" : "Called") : "Checked in";
-  let h = '<section class="me' + (g && live() ? " hot" : "") + '"><div class="me-card"><button class="pbtn" data-act="myedit" title="Change your character">' + pc(d.name, 56) + '</button><div class="next">'
-    + '<span class="big">' + esc(d.name) + ' <span class="pill' + (d.here && !d.rest ? " on" : "") + '">' + status + "</span></span>" + levelTag(d.level);
-  const buttons = [];
-  if (st.ended) h += '<span class="sub">This session has finished. You played ' + (H.done[d.name] || 0) + " games.</span>";
+  const H = history(st.games), g = H.busy[d.name], buttons = [];
+  let card = "";
+  const big = (label, title, sub, cls) => '<section class="next-card ' + (cls || "") + '"><span class="nc-l">' + label + '</span><span class="nc-court">' + title + "</span>" + (sub ? '<span class="nc-sub">' + sub + "</span>" : "");
+  if (st.ended) card = big("Session finished", "Thanks for playing!", "You played " + (H.done[d.name] || 0) + " game" + ((H.done[d.name] || 0) === 1 ? "" : "s") + ".") + "</section>";
   else if (!d.here) {
-    h += "<span>" + (st.started ? "Check in when you’re at the court and you’ll go into the queue." : "When you get to the court, check in. Games start when the host presses Start play.") + "</span>";
-    buttons.push('<button class="btn primary" data-act="me-in">Check in: I’m at the court</button>');
+    card = big("Not checked in", "Arrived at the court?", st.started ? "Check in and you’ll go into the queue." : "Check in when you get there. Games start when the host presses Start play.", "calm")
+      + '<div class="row"><button class="btn primary big-btn" data-act="me-in">Check in</button></div></section>';
   } else if (!st.started) {
-    h += "<span>You’re checked in. Games start when the host presses Start play.</span>";
-    buttons.push('<button class="btn" data-act="me-out">Check out</button>');
+    card = big("You’re checked in", "Waiting for the host", "Games start when the host presses Start play. Your court and partner will show here.", "calm") + "</section>";
+    buttons.push('<button class="btn ghost" data-act="me-out">Check out</button>');
   } else if (g) {
-    const pos = g.players.indexOf(d.name), partner = g.players[pos ^ 1], opp = pos < 2 ? [g.players[2], g.players[3]] : [g.players[0], g.players[1]];
-    h += g.status === "called" ? '<span class="big2">Go to Court ' + g.court + "</span>" : '<span class="big2">On Court ' + g.court + " · " + ago(g.startedAt) + "</span>";
-    h += '<span class="line">With ' + who(partner) + " against " + who(opp[0]) + " and " + who(opp[1]) + "</span>";
-    if (g.status === "called") buttons.push('<button class="btn primary" data-act="g-start" data-id="' + g.id + '">We’ve started</button>');
-    buttons.push('<button class="btn ' + (g.status === "playing" ? "primary" : "") + '" data-act="g-end" data-id="' + g.id + '">Game finished</button>');
-    if (d.rest) h += '<span class="sub">You’ll rest after this game.</span>';
+    const fresh = now() - g.calledAt < 3 * 60000;
+    card = big(fresh ? "Go to now" : "On court", "Court " + g.court, fresh ? "" : "Called " + ago(g.calledAt) + " ago", "hot") + matchupHtml(g.players, d.name, true)
+      + (picking === g.id ? pickerHtml(g, d.name) : '<div class="row"><button class="btn primary big-btn" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>') + "</section>";
     buttons.push(d.rest ? '<button class="btn" data-act="me-ready">Keep playing after this</button>' : '<button class="btn ghost" data-act="me-rest">Rest after this game</button>');
+    if (d.rest) buttons.unshift('<span class="hint">You’ll rest after this game.</span>');
   } else if (d.rest) {
-    h += "<span>You’re resting and won’t be called. Tap Ready when you want to play again; you’ll join the back of the queue.</span>";
-    buttons.push('<button class="btn primary" data-act="me-ready">Ready to play</button>', '<button class="btn ghost" data-act="me-out">Check out</button>');
+    card = big("Resting", "Having a breather", "You won’t be called. Tap Ready when you want to play again; you’ll join the back of the queue.", "calm")
+      + '<div class="row"><button class="btn primary big-btn" data-act="me-ready">Ready to play</button></div></section>';
+    buttons.push('<button class="btn ghost" data-act="me-out">Check out</button>');
   } else {
     const q = waiting(st, players), qi = q.findIndex((x) => x.name === d.name), f = fc.find((x) => x.players.indexOf(d.name) >= 0);
-    if (f) {
-      const pos = f.players.indexOf(d.name), partner = f.players[pos ^ 1], opp = pos < 2 ? [f.players[2], f.players[3]] : [f.players[0], f.players[1]];
-      h += '<span class="big2">Likely next: Court ' + f.court + '</span><span class="sub">About ' + clock(f.at) + ". " + (qi >= 0 ? "You’re " + ordinal(qi + 1) + " in the queue." : "") + "</span>";
-      h += '<span class="line">Probably with ' + who(partner) + " against " + who(opp[0]) + " and " + who(opp[1]) + "</span>";
-    } else h += "<span>You’re " + ordinal(qi + 1) + " in the queue. You’ll be called when a court comes free and there are four of you waiting.</span>";
+    const pos = qi >= 0 ? "You’re " + ordinal(qi + 1) + " in the queue." : "";
+    if (f) card = big("Get ready for", "Court " + f.court, "About " + clock(f.at) + ". " + pos + " This is a guess until you’re called.", "soon") + matchupHtml(f.players, d.name, false) + "</section>";
+    else card = big("In the queue", qi >= 0 ? ordinal(qi + 1) + " in line" : "Waiting", "You’ll be called when a court comes free and there are four of you.", "soon") + "</section>";
     buttons.push('<button class="btn" data-act="me-rest">Rest: skip my turn</button>', '<button class="btn ghost" data-act="me-out">Check out</button>');
   }
-  if (st.started) h += '<span class="sub num">' + (H.done[d.name] || 0) + " games played</span>";
-  h += "</div></div>";
+  if (st.started) card = myResultsHtml(d.name) + card;
+  const R = record()[d.name];
+  let h = card + '<section class="me-mini"><button class="pbtn" data-act="myedit" title="Change your character">' + pc(d.name, 44) + '</button><div class="next"><b>' + esc(d.name) + "</b>" + levelTag(d.level)
+    + (st.started ? '<span class="sub num">' + (H.done[d.name] || 0) + " game" + ((H.done[d.name] || 0) === 1 ? "" : "s") + " played" + (R ? " · " + R.w + " won, " + R.l + " lost" : "") + "</span>" : "") + "</div></section>";
   if (buttons.length) h += '<div class="row">' + buttons.join("") + "</div>";
   if (!st.started && !st.ended) h += '<div class="row">' + (confirmLeave ? '<button class="btn danger" data-act="leave2">Yes, leave this session</button><button class="btn" data-act="leave0">Stay</button>' : '<button class="btn ghost" data-act="leave1">Leave session</button>') + "</div>";
-  return h + '<p class="hint">Tap your character to change its look or your smash level.</p></section>';
+  return h;
 }
 function ordinal(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
@@ -361,7 +433,7 @@ function hostHtml() {
     }
     h += '<label class="check"><input type="checkbox" id="mix"' + (st.mix !== false ? " checked" : "") + "> Mix up groups</label>"
       + '<p class="hint">Stops the same four from being called together again and again, which happens when everyone finishes at the same pace. It sometimes means someone plays two games in a row.</p>'
-      + '<p class="hint">You can mark any game started or finished, check people in or out, and put them on a rest.</p>'
+      + '<p class="hint">You can finish any game, set or correct results (Log tab, Finished games), check people in or out, and put them on a rest.</p>'
       + '<div class="row">' + (confirmEnd ? '<button class="btn danger" data-act="end2">Yes, end the session</button><button class="btn" data-act="end0">Cancel</button>' : '<button class="btn danger" data-act="end1">End session</button>') + "</div>";
   } else h += '<p>The session has ended. Players can still see the results.</p><div class="row"><button class="btn" data-act="reopen">Reopen session</button></div>';
   return h + "</section>";
@@ -380,12 +452,11 @@ function courtsHtml() {
     h += '<article class="round' + (mine ? " next" : "") + '"><div class="round-h"><span class="rn">Court ' + c + "</span>";
     if (!g) h += '<span class="pill">Free</span></div><p class="hint">Waiting for four players to be free.</p>';
     else {
-      h += g.status === "playing" ? '<span class="pill on">Playing · ' + ago(g.startedAt) + "</span>" : '<span class="pill soon">Called ' + (ago(g.calledAt) === "just now" ? "just now" : ago(g.calledAt) + " ago") + "</span>";
+      h += '<span class="pill on">On court · ' + ago(g.calledAt) + "</span>";
       if (closed) h += '<span class="pill">Booking ended</span>';
       h += "</div>" + '<div class="court">' + courtBody(g.players) + "</div>";
       if (closed) h += '<p class="hint">This court’s booked time is over. Finish up; nobody new is called here.</p>';
-      if (can) h += '<div class="row">' + (g.status === "called" ? '<button class="btn" data-act="g-start" data-id="' + g.id + '">Started</button>' : "")
-        + '<button class="btn primary" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>';
+      if (can) h += picking === g.id ? pickerHtml(g, me) : '<div class="row"><button class="btn primary" data-act="g-end" data-id="' + g.id + '">Game finished</button></div>';
     }
     if (lastDone && canUndo(st, lastDone) && (host || (me && lastDone.players.indexOf(me) >= 0))) {
       h += '<p class="hint">Last game here finished ' + ago(lastDone.endedAt) + ' ago. <button class="link" data-act="g-undo" data-id="' + lastDone.id + '">Not finished? Put it back</button></p>';
@@ -409,7 +480,7 @@ function upNextHtml(fc) {
 }
 
 function playersHtml() {
-  const host = isHost(), H = history(st.games);
+  const host = isHost(), H = history(st.games), RR = record();
   const rank = (p) => (!p.here ? 3 : p.rest ? 2 : 0);
   const list = players.slice().sort((a, b) => (rank(a) - rank(b)) || cmpName(a.name, b.name));
   const ready = list.filter((p) => p.here && !p.rest).length;
@@ -421,7 +492,7 @@ function playersHtml() {
       const mine = store && p.id === store.uid, g = H.busy[p.name], L = levelOf(p.level);
       const pill = !p.here ? '<span class="pill">Not here</span>' : p.rest ? '<span class="pill soon">Resting</span>' : g ? '<span class="pill on">Court ' + g.court + "</span>" : '<span class="pill on">Here</span>';
       h += '<li class="prow' + (p.here ? "" : " out") + '">' + pc(p.name, 30) + '<span class="pname">' + esc(p.name) + (L ? ' <span class="lvl-e" title="' + L.t + '">' + L.e + "</span>" : "") + (mine ? ' <span class="hint">(you)</span>' : "") + "</span>"
-        + (st.started ? '<span class="hint num">' + (H.done[p.name] || 0) + " played</span>" : "") + pill;
+        + (st.started ? '<span class="hint num">' + (H.done[p.name] || 0) + " played" + (RR[p.name] ? " · " + RR[p.name].w + "W " + RR[p.name].l + "L" : "") + "</span>" : "") + pill;
       if (host && !st.ended) {
         h += '<span class="pact">';
         if (!p.here) h += '<button class="btn sm" data-act="p-in" data-id="' + esc(p.id) + '">Check in</button>';
@@ -465,6 +536,8 @@ function feed() {
     back: ["🔁", " is back on a new phone"], play: ["🎉", "Play started!"], end: ["🛑", "The session has ended"], reopen: ["🔄", "The session was reopened"] };
   (st.log || []).forEach((e) => {
     if (e.t === "courts") E.push({ at: e.at, i: "🔢", x: /^\d+$/.test(e.n) ? "Now playing on " + e.n + " court" + (e.n === "1" ? "" : "s") : "Courts now: " + e.n });
+    else if (e.t === "res") E.push({ at: e.at, i: "🏆", x: e.n });
+    else if (e.t === "dispute") E.push({ at: e.at, i: "⚠️", x: e.n });
     else if (e.t === "undo") E.push({ at: e.at, i: "↩️", x: e.n + " wasn’t finished after all: game put back" });
     else if (L[e.t]) E.push(e.n ? { at: e.at, i: L[e.t][0], n: e.n, x: L[e.t][1] } : { at: e.at, i: L[e.t][0], x: L[e.t][1] });
   });
@@ -485,23 +558,39 @@ function logHtml() {
 function finishedHtml() {
   const done = st.games.filter((g) => g.status === "done").slice().reverse();
   if (!done.length) return "";
-  let h = '<details class="sec"><summary class="sec-h">Finished games <span class="count num">' + done.length + '</span></summary><ul class="plist">';
+  let h = '<details class="sec"' + (isHost() && done.some((g) => resultState(g) === "disputed") ? " open" : "") + '><summary class="sec-h">Finished games <span class="count num">' + done.length + '</span></summary><ul class="plist">';
   done.forEach((g) => {
-    h += '<li class="prow"><span class="hint num">' + clock(g.startedAt) + "–" + clock(g.endedAt) + " · C" + g.court + '</span><span class="pname">' + esc(g.players[0]) + " & " + esc(g.players[1]) + " v " + esc(g.players[2]) + " & " + esc(g.players[3]) + "</span></li>";
+    const rs = resultState(g), team = (t) => (g.win === t && rs !== "disputed" ? "<b>🏆 " + esc(teamStr(g, t)) + "</b>" : esc(teamStr(g, t)));
+    const tag = { none: '<span class="pill">No result</span>', pending: '<span class="pill soon">⏳ Unconfirmed</span>', confirmed: '<span class="pill on">✅ Confirmed</span>', disputed: '<span class="pill warn">⚠️ Disputed</span>' }[rs];
+    h += '<li class="prow fin"><span class="hint num">' + clock(g.calledAt) + "–" + clock(g.endedAt) + " · Court " + g.court + "</span>" + tag + '<span class="pname">' + team(0) + " v " + team(1) + "</span>"
+      + (isHost() && rs !== "confirmed" ? '<span class="pact">Winner: <button class="btn sm" data-act="h-res" data-id="' + g.id + '" data-w="0">' + esc(teamStr(g, 0)) + '</button><button class="btn sm" data-act="h-res" data-id="' + g.id + '" data-w="1">' + esc(teamStr(g, 1)) + "</button></span>" : "") + "</li>";
   });
   return h + "</ul></details>";
 }
 
+// Tabs: players land on "My game"; everything else is one tap away.
+function tabsFor() {
+  const t = [["me", "🏸", "My game"]];
+  if (st.started) t.push(["courts", "🟩", "Courts"]);
+  t.push(["players", "👥", "Players"], ["log", "📜", "Log"]);
+  if (isHost()) t.push(["host", "📋", "Host"]);
+  return t;
+}
+function tabBarHtml() {
+  const d = myDoc(), g = d && live() ? history(st.games).busy[d.name] : null;
+  return '<nav class="tabbar" aria-label="Sections">' + tabsFor().map(([k, i, l]) => '<button class="tb' + (tab === k ? " on" : "") + '" data-act="tab" data-t="' + k + '"' + (tab === k ? ' aria-current="page"' : "")
+    + '><span class="tb-i" aria-hidden="true">' + i + "</span><span>" + l + "</span>" + (k === "me" && g && g.status === "called" && tab !== "me" ? '<span class="tb-dot" aria-label="You’ve been called"></span>' : "") + "</button>").join("") + "</nav>";
+}
 function sessionHtml() {
+  if (!tabsFor().some((x) => x[0] === tab)) tab = "me";
   const fc = forecast();
-  let h = headerHtml() + noticesHtml() + installHtml() + youHtml(fc);
-  if (isHost()) h += hostHtml();
-  if (st.started) h += courtsHtml();
-  if (live()) h += upNextHtml(fc);
-  h += playersHtml();
-  if (st.started) h += finishedHtml();
-  h += logHtml();
-  return h;
+  let h = headerHtml() + noticesHtml();
+  if (tab === "me") h += installHtml() + youHtml(fc);
+  else if (tab === "courts") h += courtsHtml() + (live() ? upNextHtml(fc) : "") + '<div class="row"><button class="btn" data-act="copy">Copy as text for the group chat</button></div>';
+  else if (tab === "players") h += playersHtml();
+  else if (tab === "log") h += (logHtml() || '<p class="hint">Nothing has happened yet.</p>') + (st.started ? finishedHtml() : "");
+  else if (tab === "host") h += hostHtml();
+  return h + tabBarHtml();
 }
 
 function asText() {
@@ -576,6 +665,7 @@ $app.addEventListener("click", async (e) => {
     try { await navigator.clipboard.writeText(url); msg = "Link copied: " + url; } catch (err) { msg = "Share this link: " + url; }
     render(); return;
   }
+  if (a === "tab") { tab = t.dataset.t; editing = false; render(); window.scrollTo(0, 0); return; }
   if (a === "closecopy") { copyText = null; render(); return; }
   if (a === "install") { if (installEvt) { installEvt.prompt(); try { await installEvt.userChoice; } catch (err) {} installEvt = null; render(); } return; }
   if (a === "noinstall") { hideInstall = true; lsSet("lineup.noinstall", "1"); render(); return; }
@@ -601,8 +691,12 @@ $app.addEventListener("click", async (e) => {
     if (a === "leave0") { confirmLeave = false; render(); return; }
     if (a === "leave2") { confirmLeave = false; return act(async () => { await note("left", d.name); await store.removePlayer(code, d.id); }); }
   }
-  if (a === "g-start") return startGame(t.dataset.id);
-  if (a === "g-end") { confetti(t); return endGame(t.dataset.id); }
+  if (a === "g-end") { picking = t.dataset.id; render(); return; }
+  if (a === "pick0") { picking = null; render(); return; }
+  if (a === "g-res") { const w = +t.dataset.w; picking = null; confetti(t); return endGame(t.dataset.id, w); }
+  if (a === "r-ok" || a === "r-bad") return confirmResult(t.dataset.id, a === "r-ok");
+  if (a === "r-late") return reportLater(t.dataset.id, +t.dataset.w);
+  if (a === "h-res" && isHost()) return hostSetResult(t.dataset.id, +t.dataset.w);
   if (a === "g-undo") return undoGame(t.dataset.id);
 
   if (!isHost()) return;
@@ -744,7 +838,12 @@ const slowTimer = setTimeout(() => { slow = true; if (code && !sessLoaded) rende
     sessLoaded = true; sess = s;
     if (!s) { st = null; render(); return; }
     if (s.state.v !== 3) { storeErr = "This session was made with an older version of the app. Start a new one."; render(); return; }
+    if (!st && s.hostUid === store.uid && !s.state.started) tab = "host"; // a host starts on the Host tab before play
     st = s.state; remember(st);
+    // When you're called to a court, jump to "My game" and give the phone a buzz.
+    const d = myDoc(), g = d ? history(st.games).busy[d.name] : null;
+    if (g && g.status === "called" && g.id !== lastCalled) { if (lastCalled !== null || tab === "me") { tab = "me"; editing = false; setTimeout(() => window.scrollTo(0, 0), 0); try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {} } }
+    lastCalled = g ? g.id : "";
     safeRender(); autoFill();
   }, (err) => { msg = "Live updates stopped (" + ((err && err.code) || "error") + "). Close and reopen the app."; render(); });
   store.watchPlayers(code, (list) => {

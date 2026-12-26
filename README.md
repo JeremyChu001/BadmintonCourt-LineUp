@@ -10,7 +10,9 @@ Courts run on their own, because real games don't all take the same time. When a
 3. **Players** open the link or enter the code and join with their character. At the court they tap **Check in**. The host can check anyone in or out, and can add people who don't have a phone.
 4. The host taps **Start play**, and the first games are called straight away.
 5. **During play:**
-   - Players see **Go to Court 7** and tap **We've started**, then **Game finished**. They also see **Likely next: Court 3, about 19:42**.
+   - Each player's **My game** tab shows just their next court, partner and opponents. The Courts, Players, Log (and Host) tabs hold the rest.
+   - When a game ends, one player taps **Game finished** and picks **We won**, **They won** or **Just finished**. Nobody needs to tap anything when a game starts, so not everyone needs their phone on court.
+   - A result is **confirmed** once someone from the other team taps **That's right**. **That's wrong** marks it disputed, and the host can set the winner from Log → Finished games. Wins and losses show on each player's card and in the player list; disputed results don't count.
    - **Rest: skip my turn** takes a player out of the queue until they tap **Ready to play**.
    - Courts change on the hour to match the booking. A game still going when its court's booking ends can finish, but nobody new is called there. After the last booked hour, no new games are called. The host can **+ Add another hour** or change courts at any time.
    - **Not finished? Put it back** undoes a mistaken "Game finished", as long as the next game on that court hasn't started.

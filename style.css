@@ -264,3 +264,57 @@ details.sec .plist{margin-top:2px}
 .cn.on{background:var(--court);color:#fff;box-shadow:2px 2px 0 var(--shadow);transform:translate(-1px,-1px)}
 .presets{display:flex;flex-wrap:wrap;gap:10px}
 .preset{display:inline-flex;align-items:center;gap:4px}
+
+/* ---------- slim session header ---------- */
+.top.slim{align-items:center}
+.top.slim h1{font-size:1.9rem}
+.codechip{display:flex;flex-direction:column;align-items:center;gap:0;background:var(--sun);color:var(--sun-ink);border:var(--bw) solid var(--edge);border-radius:14px;padding:6px 12px;box-shadow:3px 3px 0 var(--shadow);transform:rotate(2deg)}
+.codechip:active{transform:rotate(2deg) translate(2px,2px);box-shadow:1px 1px 0 var(--shadow)}
+.codechip .lbl{font-size:.62rem;font-weight:900;letter-spacing:.12em;text-transform:uppercase}
+.codechip b{font-family:var(--display);font-size:1.35rem;letter-spacing:.12em;line-height:1.1}
+.codechip span:last-child{font-size:.72rem;font-weight:900;text-decoration:underline}
+
+/* ---------- My game ---------- */
+.next-card{display:flex;flex-direction:column;gap:10px;padding:18px 16px;border:var(--bw) solid var(--edge);border-radius:24px;box-shadow:5px 5px 0 var(--shadow);background:var(--surface)}
+.enter .next-card{animation:pop .25s ease-out both}
+.next-card.hot{background:var(--sun);color:var(--sun-ink);animation:nudge 2.4s ease-in-out infinite}
+.next-card.soon{background:var(--ice)}
+.next-card.calm{background:var(--surface)}
+.nc-l{font-size:.8rem;font-weight:900;letter-spacing:.12em;text-transform:uppercase;opacity:.8}
+.nc-court{font-family:var(--display);font-weight:700;font-size:3.4rem;line-height:.95}
+.calm .nc-court{font-size:2.1rem}
+.nc-sub{font-weight:700;opacity:.85}
+.next-card .btn:not(.primary){background:#fff;color:#1d1a33}
+.mu{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;background:var(--surface);color:var(--ink);border:var(--bw) solid var(--edge);border-radius:18px;padding:12px 10px}
+.mu-side{display:flex;flex-direction:column;gap:8px;min-width:0}
+.mu-side:last-child{align-items:flex-end;text-align:right}
+.mu-l{font-size:.72rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.mu-p{display:flex;align-items:center;gap:6px;min-width:0}
+.mu-side:last-child .mu-p{flex-direction:row-reverse}
+.mu-n{font-weight:900;font-size:1.05rem;overflow-wrap:break-word;word-break:normal;min-width:0}
+.mu-side:first-child .mu-p:nth-of-type(1) .mu-n{font-family:var(--display);font-size:1.2rem}
+.mu-p .pc{flex:none}
+.mu-p.you{opacity:.7}
+.mu-p.you .mu-n{font-size:.9rem}
+.mu-vs{font-family:var(--display);font-weight:700;font-size:1.1rem;background:var(--coral);color:#fff;border:var(--bw) solid var(--edge);border-radius:50%;width:44px;height:44px;display:grid;place-items:center;transform:rotate(-8deg)}
+.me-mini{display:flex;align-items:center;gap:12px}
+.me-mini .pbtn{width:60px;height:60px}
+.me-mini .next b{font-family:var(--display);font-size:1.25rem}
+
+/* ---------- tab bar ---------- */
+.tabbar{position:fixed;left:50%;transform:translateX(-50%);bottom:max(10px,env(safe-area-inset-bottom,0px));z-index:20;display:flex;gap:4px;padding:6px;
+  width:min(560px,calc(100% - 20px));box-sizing:border-box;background:var(--surface);border:var(--bw) solid var(--edge);border-radius:22px;box-shadow:4px 4px 0 var(--shadow)}
+.tb{flex:1;display:flex;flex-direction:column;align-items:center;gap:1px;padding:6px 2px;border:0;border-radius:16px;background:transparent;font-size:.72rem;font-weight:900;color:var(--muted);position:relative;min-width:0}
+.tb-i{font-size:1.25rem;line-height:1.1}
+.tb.on{background:var(--sun);color:var(--sun-ink)}
+.tb-dot{position:absolute;top:4px;right:calc(50% - 20px);width:12px;height:12px;border-radius:50%;background:var(--coral);border:2px solid var(--edge);animation:blink 1s ease-in-out infinite}
+
+/* ---------- results ---------- */
+.picker{display:flex;flex-direction:column;gap:8px;background:var(--surface);color:var(--ink);border:var(--bw) solid var(--edge);border-radius:16px;padding:10px 12px}
+.picker b{font-family:var(--display);font-size:1.3rem}
+.resq{background:var(--lilac)}
+.resq p{font-size:1.05rem}
+.pill.warn{background:var(--coral);color:#fff}
+.prow.fin{align-items:flex-start}
+.prow.fin .pname{flex-basis:100%;font-weight:700}
+.prow.fin .pact{margin-left:0;flex-wrap:wrap;align-items:center;font-size:.85rem;font-weight:800}
