@@ -318,3 +318,29 @@ details.sec .plist{margin-top:2px}
 .prow.fin{align-items:flex-start}
 .prow.fin .pname{flex-basis:100%;font-weight:700}
 .prow.fin .pact{margin-left:0;flex-wrap:wrap;align-items:center;font-size:.85rem;font-weight:800}
+
+/* ---------- awards ---------- */
+.awards h2{font-family:var(--display)}
+.aw-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.aw{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:14px 10px;border:var(--bw) solid var(--edge);border-radius:20px;box-shadow:4px 4px 0 var(--shadow);background:var(--surface)}
+.enter .aw{animation:pop .3s ease-out both}
+.aw:nth-child(odd){transform:rotate(-1.2deg)}.aw:nth-child(even){transform:rotate(1.2deg)}
+.aw-wins{background:var(--sun);color:var(--sun-ink);grid-column:1/-1}
+.aw-pair{background:var(--ice)}
+.aw-wins .aw-e{font-size:2.8rem}
+.aw-e{font-size:2rem;line-height:1}
+.aw-t{font-family:var(--display);font-weight:700;font-size:1.15rem}
+.aw-who{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;align-items:center}
+.aw-p{display:inline-flex;align-items:center;gap:4px;font-size:.95rem}
+.aw-duo{display:inline-flex;gap:4px}
+.aw-vs{font-weight:900;opacity:.7}
+.aw-d{font-size:.8rem;font-weight:800;opacity:.75}
+.aw-long{grid-column:1/-1}
+
+/* ---------- my record ---------- */
+a.card.rec{display:block;color:inherit;text-decoration:none}
+.rec-big{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
+.rec-big span{display:flex;flex-direction:column;font-size:.75rem;font-weight:800;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.rec-big b{font-family:var(--display);font-size:1.8rem;color:var(--ink);letter-spacing:0;line-height:1.1}
+.rec-wl{margin-left:auto;font-weight:900}
+#app:has(.tabbar){padding-bottom:96px}

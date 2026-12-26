@@ -1,8 +1,8 @@
 // Offline support. App files: network first, so players get updates as soon as they are published,
 // falling back to the saved copy when the sports hall has no signal. Firebase libraries and fonts: saved copy first.
 // Firestore's own traffic is not touched; it keeps its own offline copy of the schedule.
-const CACHE = "lineup-v10";
-const SHELL = ["./", "index.html", "style.css", "app.js", "scheduler.js", "queue.js", "pieces.js", "store.js", "firebase-config.js",
+const CACHE = "lineup-v12";
+const SHELL = ["./", "index.html", "style.css", "app.js", "scheduler.js", "queue.js", "pieces.js", "awards.js", "store.js", "firebase-config.js",
   "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

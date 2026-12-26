@@ -1,6 +1,7 @@
 import { cmpName } from "./scheduler.js";
 import { piece, pieceOf, freeLook, COLS, HATS, EYES, decodeLook, encodeLook } from "./pieces.js";
 import { createStore } from "./store.js";
+import { awards, awardsText } from "./awards.js";
 import { fill, history, waiting, forecast as lookAhead, typicalMinutes, isActive, courtList, planState } from "./queue.js";
 
 // ---------- helpers ----------
@@ -255,6 +256,38 @@ function presetSaveHtml(pre, defName) {
 }
 
 // ---------- home ----------
+// ---------- my record (kept on this phone) ----------
+// lineup.record = { CODE: { t: title, d: date, n: name used, w, l, g: games played, at } }
+function myRecords() { return lsJson("lineup.record", {}); }
+function saveMyRecord() {
+  const d = myDoc();
+  if (!code || !st || !st.started || !d) return;
+  const H = history(st.games), R = record()[d.name] || { w: 0, l: 0 }, g = H.done[d.name] || 0;
+  if (!g && !R.w && !R.l) return;
+  const all = myRecords(), old = all[code], row = { t: st.title || "Badminton", d: st.date, n: d.name, w: R.w, l: R.l, g, at: (old && old.at) || Date.now() };
+  if (old && old.w === row.w && old.l === row.l && old.g === row.g && old.n === row.n) return;
+  all[code] = row;
+  try { localStorage.setItem("lineup.record", JSON.stringify(all)); } catch (e) {}
+}
+function recordTotals() {
+  const rows = Object.keys(myRecords()).map((k) => Object.assign({ code: k }, myRecords()[k])).sort((a, b) => (b.d || "").localeCompare(a.d || "") || b.at - a.at);
+  const t = rows.reduce((a, r) => ({ w: a.w + r.w, l: a.l + r.l, g: a.g + r.g }), { w: 0, l: 0, g: 0 });
+  return { rows, w: t.w, l: t.l, g: t.g };
+}
+function recordHtml(full) {
+  const T = recordTotals();
+  if (!T.rows.length) return full ? '<section class="card"><h2>Your record</h2><p class="hint">Play a session and your wins and losses will be kept here, on this phone.</p></section>' : "";
+  const pct = T.w + T.l ? Math.round((100 * T.w) / (T.w + T.l)) : null;
+  let h = '<section class="card rec"><h2>Your record</h2><div class="rec-big"><span><b class="num">' + T.w + '</b>won</span><span><b class="num">' + T.l + '</b>lost</span>'
+    + (pct != null ? '<span><b class="num">' + pct + '%</b>win rate</span>' : "") + '<span><b class="num">' + T.rows.length + "</b>session" + (T.rows.length === 1 ? "" : "s") + "</span></div>";
+  if (full) {
+    h += '<ul class="plist">';
+    T.rows.slice(0, 30).forEach((r) => { h += '<li class="prow"><span class="pname"><b>' + esc(r.t) + '</b> <span class="hint">' + esc(dateStr(r.d)) + '</span></span><span class="num rec-wl">' + r.w + "W " + r.l + "L</span></li>"; });
+    h += '</ul><p class="hint">Kept on this phone only, in this browser. Results the other team disputed don’t count.</p>';
+  }
+  return h + "</section>";
+}
+
 function landingHtml() {
   let h = '<header class="top hero"><div><h1>Badminton Line-Up</h1><p class="meta">Fair doubles for social badminton: who plays on which court, and when.</p></div></header>';
   h += noticesHtml() + installHtml();
@@ -263,6 +296,7 @@ function landingHtml() {
   const p = profile();
   h += '<a class="card mecard" href="#me">' + (p ? pieceOf(encodeLook(p.look), 54) : pieceOf(encodeLook({ c: 2, hat: 1, gl: 1, hc: 0 }), 54))
     + '<span class="mecard-t"><b>' + (p ? esc(p.name || "Your character") : "Make your character") + "</b>" + (p ? levelTag(p.level) : '<span class="hint">Choose a colour, hat and eyes</span>') + '</span><span class="btn sm">' + (p ? "Edit" : "Start") + "</span></a>";
+  h += recordHtml(false).replace('<section class="card rec">', '<a class="card rec" href="#me">').replace(/<\/section>$/, "</a>");
   const r = recent();
   if (r.length) {
     h += '<section class="card"><h2>Recent sessions</h2><ul class="plist">';
@@ -279,7 +313,7 @@ function joinViewHtml() {
 function profileViewHtml() {
   if (!ed) startEditor();
   return back("#") + '<header class="top"><div><h1>Your character</h1><p class="meta">Saved on this phone, ready for every session you join.</p></div></header>' + noticesHtml()
-    + '<form class="card" id="f-prof">' + editorHtml("home") + errHtml("prof") + '<div class="row"><button class="btn primary" type="submit">Save</button></div></form>';
+    + '<form class="card" id="f-prof">' + editorHtml("home") + errHtml("prof") + '<div class="row"><button class="btn primary" type="submit">Save</button></div></form>' + recordHtml(true);
 }
 function initHostForm() {
   const last = lsJson("lineup.lasthost", null);
@@ -357,7 +391,7 @@ function matchupHtml(g4, me, sure) {
 function youHtml(fc) {
   const d = myDoc();
   if (!d) {
-    if (st.ended) return '<section class="card"><p>This session has finished.</p></section>';
+    if (st.ended) return '<section class="card"><p>This session has finished.</p></section>' + awardsHtml(true);
     if (claimFor) {
       return '<section class="card me"><h2>Is that you?</h2><div class="me-card">' + pc(claimFor.name, 56) + "<p><b>" + esc(claimFor.name) + "</b> is already in this session. If that’s you on a new phone or browser, carry on as them: same games, same character.</p></div>"
         + '<div class="row"><button class="btn primary" data-act="claim1">Yes, that’s me</button><button class="btn ghost" data-act="claim0">No, I’ll use another name</button></div></section>';
@@ -372,7 +406,7 @@ function youHtml(fc) {
   const H = history(st.games), g = H.busy[d.name], buttons = [];
   let card = "";
   const big = (label, title, sub, cls) => '<section class="next-card ' + (cls || "") + '"><span class="nc-l">' + label + '</span><span class="nc-court">' + title + "</span>" + (sub ? '<span class="nc-sub">' + sub + "</span>" : "");
-  if (st.ended) card = big("Session finished", "Thanks for playing!", "You played " + (H.done[d.name] || 0) + " game" + ((H.done[d.name] || 0) === 1 ? "" : "s") + ".") + "</section>";
+  if (st.ended) card = big("Session finished", "Thanks for playing!", "You played " + (H.done[d.name] || 0) + " game" + ((H.done[d.name] || 0) === 1 ? "" : "s") + (record()[d.name] ? ": " + record()[d.name].w + " won, " + record()[d.name].l + " lost" : "") + ".", "calm") + "</section>" + awardsHtml(true);
   else if (!d.here) {
     card = big("Not checked in", "Arrived at the court?", st.started ? "Check in and you’ll go into the queue." : "Check in when you get there. Games start when the host presses Start play.", "calm")
       + '<div class="row"><button class="btn primary big-btn" data-act="me-in">Check in</button></div></section>';
@@ -588,13 +622,29 @@ function sessionHtml() {
   if (tab === "me") h += installHtml() + youHtml(fc);
   else if (tab === "courts") h += courtsHtml() + (live() ? upNextHtml(fc) : "") + '<div class="row"><button class="btn" data-act="copy">Copy as text for the group chat</button></div>';
   else if (tab === "players") h += playersHtml();
-  else if (tab === "log") h += (logHtml() || '<p class="hint">Nothing has happened yet.</p>') + (st.started ? finishedHtml() : "");
+  else if (tab === "log") h += (st.started && !st.ended ? awardsHtml(false) : "") + (logHtml() || '<p class="hint">Nothing has happened yet.</p>') + (st.started ? finishedHtml() : "");
   else if (tab === "host") h += hostHtml();
   return h + tabBarHtml();
 }
 
+// Awards: a podium of cards. Shown big when the session ends, and as "so far" in the Log tab during play.
+function awardsHtml(final) {
+  const list = awards(st.games);
+  if (!list.length) return final ? '<p class="hint">No awards this time: no results were recorded.</p>' : "";
+  const who = (n) => '<span class="aw-p">' + pc(n, 34) + "<b>" + esc(n) + "</b></span>";
+  let h = '<section class="awards' + (final ? " final" : "") + '"><h2 class="sec-h">' + (final ? "🎉 Awards" : "Awards so far") + "</h2>"
+    + (final ? "" : '<p class="hint">Worked out from the results so far. Disputed results don’t count.</p>') + '<div class="aw-grid">';
+  list.forEach((a) => {
+    const body = a.names ? a.names.map(who).join("") + (a.more ? '<span class="aw-d">and ' + a.more + " more</span>" : "")
+      : a.pairs.map((p) => '<span class="aw-duo">' + who(p[0]) + who(p[1]) + "</span>").join(a.vs ? '<span class="aw-vs">v</span>' : "");
+    h += '<div class="aw aw-' + a.k + '"><span class="aw-e" aria-hidden="true">' + a.e + '</span><span class="aw-t">' + a.t + '</span><div class="aw-who">' + body + '</div><span class="aw-d">' + esc(a.d) + "</span></div>";
+  });
+  return h + "</div>" + (final ? '<div class="row"><button class="btn" data-act="copy">Copy results for the group chat</button></div>' : "") + "</section>";
+}
+
 function asText() {
   let out = (st.title || "Badminton") + " — " + dateStr(st.date) + "\n\n";
+  if (st.ended) { const a = awardsText(awards(st.games)); return out + (a ? "Awards\n" + a + "\n" : "Thanks for playing!\n"); }
   st.games.filter(isActive).sort((a, b) => a.court - b.court).forEach((g) => { out += "Court " + g.court + ": " + g.players[0] + " & " + g.players[1] + " v " + g.players[2] + " & " + g.players[3] + "\n"; });
   const fc = forecast();
   if (fc.length) { out += "\nLikely next:\n"; fc.forEach((f) => { out += "~" + clock(f.at) + " Court " + f.court + ": " + f.players[0] + " & " + f.players[1] + " v " + f.players[2] + " & " + f.players[3] + "\n"; }); }
@@ -607,6 +657,7 @@ function render() {
   LOOKS = {}; players.forEach((p) => { LOOKS[p.name] = p.look; });
   const open = Array.from($app.querySelectorAll("details[open]")).length > 0;
   let h;
+  if (code) saveMyRecord();
   if (!code) h = view === "join" ? joinViewHtml() : view === "host" ? hostViewHtml() : view === "me" ? profileViewHtml() : landingHtml();
   else if (storeErr) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><p class="w">' + esc(storeErr) + '</p><p><a href="./">Back to the start</a></p>';
   else if (!sessLoaded) h = '<header class="top"><div><h1>Badminton Line-Up</h1></div></header><p class="hint">' + (slow ? "Still trying to reach the session. Check your signal; it appears as soon as it loads." : "Loading session " + esc(code) + "…") + "</p>";
@@ -839,6 +890,7 @@ const slowTimer = setTimeout(() => { slow = true; if (code && !sessLoaded) rende
     if (!s) { st = null; render(); return; }
     if (s.state.v !== 3) { storeErr = "This session was made with an older version of the app. Start a new one."; render(); return; }
     if (!st && s.hostUid === store.uid && !s.state.started) tab = "host"; // a host starts on the Host tab before play
+    if (st && !st.ended && s.state.ended) { tab = "me"; editing = false; } // show everyone the awards
     st = s.state; remember(st);
     // When you're called to a court, jump to "My game" and give the phone a buzz.
     const d = myDoc(), g = d ? history(st.games).busy[d.name] : null;
